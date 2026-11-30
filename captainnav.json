@@ -9,10 +9,10 @@
       "title": "Captain Command",
       "blocks": [
         {
-          "note": "LOCAL SHIP NETWORK // TEST BUILD 0.3"
+          "note": "LOCAL SHIP NETWORK // CAPTAIN CONTROLS 0.4"
         },
         {
-          "note": "Use Cruise Navigation to resolve your actual current system."
+          "note": "Select a navigation or engineering function."
         },
         {
           "kv": [
@@ -49,47 +49,15 @@
       "title": "Interstellar navigation",
       "blocks": [
         {
-          "note": "EXPERIMENTAL // Direct jump between Sol and Alpha Centauri only. Confirm and the phone will close."
+          "note": "Select a system to engage the grav drive. The phone closes automatically. GRV must be powered."
         },
         {
           "link": "Sol",
-          "to": "sol"
+          "to": "@cc:jump-sol"
         },
         {
           "link": "Alpha Centauri",
-          "to": "alpha"
-        }
-      ]
-    },
-    "sol": {
-      "title": "Sol",
-      "blocks": [
-        {
-          "p": "Select Sol, then confirm Engage grav drive."
-        },
-        {
-          "link": "Confirm destination selection",
-          "to": "@cc:select-sol"
-        },
-        {
-          "link": "Cancel",
-          "to": "ftl"
-        }
-      ]
-    },
-    "alpha": {
-      "title": "Alpha Centauri",
-      "blocks": [
-        {
-          "p": "Select Alpha Centauri, then confirm Engage grav drive."
-        },
-        {
-          "link": "Confirm destination selection",
-          "to": "@cc:select-alpha"
-        },
-        {
-          "link": "Cancel",
-          "to": "ftl"
+          "to": "@cc:jump-alpha"
         }
       ]
     },
@@ -97,12 +65,9 @@
       "title": "Cruise navigation",
       "blocks": [
         {
-          "link": "Read local destinations",
+          "link": "Select destination",
           "to": "@cc:cruise-list",
-          "sub": "Live planets and moons in your current system"
-        },
-        {
-          "note": "Discovery only. Autopilot dispatch remains disabled."
+          "sub": "Current-system planets and moons"
         }
       ]
     },
@@ -110,21 +75,19 @@
       "title": "Engineering",
       "blocks": [
         {
-          "note": "LIVE READ TEST // No power setters in this build."
-        },
-        {
-          "link": "Read allocated power",
+          "link": "Power routing",
           "to": "@cc:power-read",
-          "sub": "Engine, shield, grav drive and detected weapons"
+          "sub": "Live allocations and +/- controls"
         },
         {
-          "link": "View ship / reactor status",
+          "link": "Ship status",
           "to": "@cc:status"
         },
         {
-          "note": "Compare the real allocations with the cockpit HUD before we unlock redistribution."
+          "note": "Experimental power changes. Test outside FTL and cruise."
         }
       ]
     }
-  }
+  },
+  "hidden": true
 }

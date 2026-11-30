@@ -11,19 +11,22 @@ index 991f3d4..064faa9 100644
  			{ "飞船中继", "Ship relay" },
  			{ "城市网络", "City network" },
 diff --git a/plugin/src/main.cpp b/plugin/src/main.cpp
-index 376e2bd..671a727 100644
+index 376e2bd..9e20f6f 100644
 --- a/plugin/src/main.cpp
 +++ b/plugin/src/main.cpp
-@@ -342,6 +342,8 @@ namespace
+@@ -342,6 +342,11 @@ namespace
  	std::array<bool, 6>                g_navDown{};
  	constexpr std::size_t              kStepPhotoMode = 99;  // Step::binding value: open the game's photo mode
  	constexpr std::size_t              kStepAcceptMission = 98;  // Step::binding value: accept g_acceptQuest
 +	constexpr std::size_t              kStepCaptainJump = 97;
++	constexpr std::size_t              kStepCaptainCruise = 96;
++	int g_captainCruiseTry = 0;
++	bool g_captainCourseSent = false;
 +	std::uint32_t                      g_captainDest = 0, g_captainShip = 0, g_captainOrigin = 0;
  	std::uint32_t                      g_acceptQuest = 0;
  	std::uint32_t                      g_acceptWatch = 0;  // accepted remotely: track it once its objectives show
  	std::chrono::steady_clock::time_point g_acceptUntil{};
-@@ -747,6 +749,32 @@ namespace
+@@ -747,6 +752,44 @@ namespace
  	// SolNet live pages: "@news", "@story:<quest form ID hex>", "@here", "@ship", "@me"
  	std::vector<Web::Block> LivePage(const std::string& a_id)
  	{
@@ -36,12 +39,24 @@ index 376e2bd..671a727 100644
 +			if (GameMenuOpen()) return {Web::Paragraph("Close the game menu and retry.")};
 +			return Stats::CaptainPowerStatus();
 +		}
-+		if (a_id == "@cc:select-sol" || a_id == "@cc:select-alpha") {
-+			const std::string name = a_id == "@cc:select-sol" ? "Sol" : "Alpha Centauri";
-+			return {Web::Pair("Selected destination", name), Web::Note("Experimental native jump. Power GRV first and disengage cruise. The phone will close before the request."), Web::Link("Engage grav drive", a_id == "@cc:select-sol" ? "@cc:jump-sol" : "@cc:jump-alpha"), Web::Link("Back to FTL", "ftl")};
++		if (a_id.rfind("@cc:power-set:",0) == 0) {
++			if (!Ui::TakeCaptainCommand(a_id) || GameMenuOpen() || !g_steps.empty()) return Stats::CaptainPowerStatus();
++			return Stats::CaptainAdjustPower(a_id);
++		}
++		if (a_id.rfind("@cc:cruise-go:",0) == 0) {
++			if (!Ui::TakeCaptainCommand(a_id) || GameMenuOpen() || !g_steps.empty()) return {Web::Paragraph("No fresh cruise command or another action is active."),Web::Link("Back to cruise", "cruise")};
++			const auto body = std::uint32_t(std::strtoul(a_id.c_str()+14,nullptr,16));
++			std::uint32_t ship = 0, origin = 0;
++			const auto error = Stats::CaptainCheckCruise(body,ship,origin);
++			if (!error.empty()) return {Web::Paragraph(error),Web::Link("Back to cruise", "cruise")};
++			if (!Perform(kBindings[1])) return {Web::Paragraph("Phone close refused; cruise cancelled."),Web::Link("Back to cruise", "cruise")};
++			g_captainDest=body; g_captainShip=ship; g_captainOrigin=origin;
++			g_captainCruiseTry=0; g_captainCourseSent=false;
++			g_steps.push_back({std::chrono::steady_clock::now()+std::chrono::milliseconds(2500), kStepCaptainCruise});
++			return {Web::Paragraph("Cruise request queued.")};
 +		}
 +		if (a_id == "@cc:jump-sol" || a_id == "@cc:jump-alpha") {
-+			if (!Ui::TakeCaptainCommand(a_id)) return {Web::Paragraph("No fresh command. Return to FTL and confirm again."), Web::Link("Back to FTL", "ftl")};
++			if (!Ui::TakeCaptainCommand(a_id)) return {Web::Paragraph("No fresh command. Return to FTL and select a system again."), Web::Link("Back to FTL", "ftl")};
 +			if (GameMenuOpen() || !g_steps.empty()) return {Web::Paragraph("Another action is active. Retry from FTL."), Web::Link("Back to FTL", "ftl")};
 +			const std::uint32_t dest = a_id == "@cc:jump-sol" ? 0x5E5CB : 0x5E60A;
 +			std::uint32_t ship = 0, origin = 0;
@@ -56,7 +71,7 @@ index 376e2bd..671a727 100644
  		if (a_id == "@ssnn") return Stats::News({});
  		if (a_id.rfind("@ssnnlist:", 0) == 0) return Stats::News(a_id.substr(10));
  		if (a_id.rfind("@ssnn:", 0) == 0) return Stats::NewsStory(std::uint32_t(std::strtoul(a_id.c_str() + 6, nullptr, 16)));
-@@ -1027,7 +1055,12 @@ namespace
+@@ -1027,7 +1070,25 @@ namespace
  		if (!g_steps.empty() && std::chrono::steady_clock::now() >= g_steps.front().at) {
  			const auto b = g_steps.front().binding;
  			g_steps.pop_front();
@@ -66,11 +81,31 @@ index 376e2bd..671a727 100644
 +				g_captainDest = g_captainShip = g_captainOrigin = 0;
 +				const auto error = (!dest || g_open || GameMenuOpen()) ? std::string("Phone or game menu is open; jump cancelled.") : Stats::CaptainExecuteJump(dest, ship, origin);
 +				if (!error.empty()) { REX::INFO("captain: jump refused: {}", error); Stats::HudNotify(error); }
++			} else if (b == kStepCaptainCruise) {
++				std::string error;
++				const auto body=g_captainDest, ship=g_captainShip, origin=g_captainOrigin;
++				int state=-1;
++				if (!body || g_open || GameMenuOpen()) error="Phone or game menu is open; cruise cancelled.";
++				else if (g_captainCourseSent) state=Stats::CaptainCourseConfirmed(body,ship,origin) ? 2 : 1;
++				else { state=Stats::CaptainExecuteCruise(body,ship,origin,g_captainCruiseTry==0,error); if (state==0) g_captainCourseSent=true; }
++				if (state>=0 && state!=2 && ++g_captainCruiseTry<16) g_steps.push_back({std::chrono::steady_clock::now()+std::chrono::milliseconds(500),kStepCaptainCruise});
++				else {
++					if (state==2) { REX::INFO("captain: CRUISE confirmed {:08X}",body); Stats::HudNotify("Cruise course locked."); }
++					else { if (error.empty()) error="Cruise activation or course lock not confirmed."; REX::INFO("captain: CRUISE refused: {}",error); Stats::HudNotify(error); }
++					g_captainDest=g_captainShip=g_captainOrigin=0;
++				}
 +			} else if (b == kStepPhotoMode) {
  				OpenPhotoMode();
  			} else if (b == kStepAcceptMission) {
  				if (Quests::AcceptMission(g_acceptQuest)) {
-@@ -1130,7 +1163,7 @@ namespace
+@@ -1124,13 +1185,13 @@ namespace
+ 			}
+ 			for (const auto& id : ids) {
+ 				auto [it, added] = nextWeb.try_emplace(id, now);
+-				if (!added && now < it->second) continue;
++				if (!added && now < it->second && !Ui::HasCaptainCommand(id)) continue;
+ 				// quest scans every 5 s; an order page keeps its pay token for a while; payments and accepts run once
+ 				const bool slow = id == "@ssnn" || id.rfind("@ssnnlist:", 0) == 0 || id == "@boards" || id == "@social" || id.rfind("@ssnn:", 0) == 0 ||
  				                  id.rfind("@missions:", 0) == 0 || id.rfind("@mission:", 0) == 0 || id.rfind("@friend:", 0) == 0 ||
  				                  id == "@forum" || id.rfind("@board:", 0) == 0 || id.rfind("@thread:", 0) == 0 || id.rfind("@mail", 0) == 0 ||
  				                  id.rfind("@search:", 0) == 0 || id == "@trending" || id == "@bounty" || id == "@homes";
@@ -80,7 +115,7 @@ index 376e2bd..671a727 100644
  				// pages that hand out pay tokens keep them for a while
  				const bool order = id.rfind("@buy:", 0) == 0 || id.rfind("@sellitem:", 0) == 0 || id == "@bounty" || id == "@sell" || id.rfind("@sell:", 0) == 0;
 diff --git a/plugin/src/stats.cpp b/plugin/src/stats.cpp
-index 13caedd..44bc0f6 100644
+index 13caedd..bd5eca4 100644
 --- a/plugin/src/stats.cpp
 +++ b/plugin/src/stats.cpp
 @@ -33,6 +33,21 @@
@@ -105,7 +140,7 @@ index 13caedd..44bc0f6 100644
  namespace
  {
  	constexpr REL::ID kGetValue{ 118329 };
-@@ -753,6 +768,231 @@ namespace Stats
+@@ -753,6 +768,341 @@ namespace Stats
  		return out;
  	}
  
@@ -199,57 +234,167 @@ index 13caedd..44bc0f6 100644
 +		CaptainRecord(const CaptainRecord&) = delete;
 +		CaptainRecord& operator=(const CaptainRecord&) = delete;
 +	};
-+	struct CaptainPower
++	struct CaptainPart
 +	{
-+		int eng = -1, shd = -1, grv = -1;
-+		std::vector<int> weapons;
++		std::string name;
++		void* ptr = nullptr;
++		int power = -1, capacity = -1;
 +	};
-+	static CaptainPower CaptainReadPower(void* ship)
++	static std::vector<CaptainPart> CaptainParts(CaptainRecord& record)
 +	{
-+		CaptainPower out;
-+		REX::INFO("captain: power acquire ship={:08X}", FormID(ship));
-+		CaptainRecord record(ship);
-+		if (!record.ref || !record.control) return out;
++		std::vector<CaptainPart> result;
++		if (!record.ref || !record.control) return result;
 +		std::uint32_t count = 0;
 +		void** parts = nullptr;
-+		if (!CaptainReadAt(record.ref, 0x30, count) || count > 64 || !CaptainReadAt(record.ref, 0x38, parts) || !parts) return out;
-+		REX::INFO("captain: power record part count={}", count);
++		if (!CaptainReadAt(record.ref, 0x30, count) || count > 64 || !CaptainReadAt(record.ref, 0x38, parts) || !parts) return result;
 +		const auto base = CaptainBase();
 +		void* eng = nullptr; void* shd = nullptr; void* grv = nullptr;
 +		CaptainRead(reinterpret_cast<void*>(base + 0x5EA09A8), eng);
 +		CaptainRead(reinterpret_cast<void*>(base + 0x5EA0E20), shd);
 +		CaptainRead(reinterpret_cast<void*>(base + 0x5EA0F28), grv);
++		unsigned weaponIndex = 0;
 +		for (std::uint32_t i = 0; i < count; ++i) {
 +			void* part = nullptr; void* av = nullptr; void* weapon = nullptr;
-+			int power = -1;
++			int power = -1, capacity = -1;
 +			if (!CaptainReadAt(parts, i * sizeof(void*), part) || !part ||
 +			    !CaptainReadAt(part, 0x28, av) || !CaptainReadAt(part, 0x18, weapon) ||
-+			    !CaptainReadAt(part, 0x64, power) || power < 0 || power > 100) continue;
-+			if (eng && av == eng) out.eng = power;
-+			if (shd && av == shd) out.shd = power;
-+			if (grv && av == grv) out.grv = power;
-+			if (weapon) out.weapons.push_back(power);
++			    !CaptainReadAt(part, 0x64, power) || !CaptainReadAt(part, 0x60, capacity)) continue;
++			std::string name;
++			if (weapon) name = "W" + std::to_string(weaponIndex++);
++			else if (eng && av == eng) name = "ENG";
++			else if (shd && av == shd) name = "SHD";
++			else if (grv && av == grv) name = "GRV";
++			if (!name.empty() && av && power >= 0 && power <= 100 && capacity >= 0 && capacity <= 100)
++				result.push_back({name, part, power, capacity});
 +		}
-+		REX::INFO("captain: power read ENG={} SHD={} GRV={} weapons={}", out.eng, out.shd, out.grv, out.weapons.size());
-+		return out;
++		std::sort(result.begin(), result.end(), [](const auto& a, const auto& b) {
++			auto rank = [](const std::string& n) { return n == "ENG" ? 100 : n == "SHD" ? 101 : n == "GRV" ? 102 : std::atoi(n.c_str()+1); };
++			return rank(a.name) < rank(b.name);
++		});
++		return result;
++	}
++	static int CaptainGravPower(void* ship)
++	{
++		CaptainRecord record(ship);
++		for (const auto& p : CaptainParts(record)) if (p.name == "GRV") return p.power;
++		return -1;
++	}
++	static bool CaptainIdle(void* ship)
++	{
++		if (!ship || reinterpret_cast<bool (*)(void*)>(REL::ID(119909).address())(ship) ||
++		    reinterpret_cast<bool (*)(void*)>(REL::ID(120230).address())(ship)) return false;
++		const RE::BSFixedString calcName{ "SpaceshipGravJumpCalculation" };
++		using Lookup = RE::TESForm* (*)(const RE::BSFixedString*);
++		const auto* calc = reinterpret_cast<Lookup>(REL::ID(47403).address())(&calcName);
++		return calc && At<std::uint8_t>(calc, 0x2E) == 0x6D && Value(ship, 0x0000821D) == 0.0f && Value(ship, calc->GetFormID()) == 0.0f;
++	}
++	static int CaptainReserve(CaptainRecord& record)
++	{
++		int n = -1;
++		return CaptainReadAt(record.ref, 0xE0, n) && n >= 0 && n <= 100 ? n : -1;
 +	}
 +	std::vector<Web::Block> CaptainPowerStatus()
 +	{
-+		REX::INFO("captain: power status begin (read only)");
 +		auto* ship = CaptainAboard();
-+		if (!ship) return {Web::Paragraph("Unavailable: board your home ship in space on runtime 1.16.244."), Web::Link("Back to engineering", "power")};
-+		const auto values = CaptainReadPower(ship);
-+		auto text = [](int v) { return v < 0 ? std::string("Unavailable") : std::to_string(v); };
-+		std::vector<Web::Block> out{Web::Heading("Allocated power // live snapshot"), Web::Pair("Reactor rating", Num(Value(ship, kAvMaxPower)))};
-+		for (std::size_t i = 0; i < values.weapons.size(); ++i) {
-+			out.push_back(Web::Pair("W" + std::to_string(i), text(values.weapons[i])));
++		if (!ship) return {Web::Paragraph("Board your home ship in space on runtime 1.16.244."), Web::Link("Back to engineering", "power")};
++		CaptainRecord record(ship);
++		const auto parts = CaptainParts(record);
++		const int reserve = CaptainReserve(record);
++		std::vector<Web::Block> out{Web::Heading("Reactor / power routing"), Web::Pair("Reactor rating", Num(Value(ship, kAvMaxPower))), Web::Pair("Free power", reserve < 0 ? "Unavailable" : std::to_string(reserve))};
++		for (const auto& p : parts) {
++			const float fraction = p.capacity > 0 ? std::clamp(float(p.power)/float(p.capacity),0.0f,1.0f) : 0.0f;
++			out.push_back(Web::Pair(p.name, std::to_string(p.power) + " / " + std::to_string(p.capacity), fraction));
++			const auto prefix = "@cc:power-set:" + std::to_string(FormID(ship)) + ":" + p.name + ":" + std::to_string(p.power) + ":";
++			if (p.power > 0) out.push_back(Web::Link(p.name + "  -1", prefix + "-1"));
++			if (reserve > 0 && p.power < p.capacity) out.push_back(Web::Link(p.name + "  +1", prefix + "1"));
 +		}
-+		out.push_back(Web::Pair("ENG", text(values.eng)));
-+		out.push_back(Web::Pair("SHD", text(values.shd)));
-+		out.push_back(Web::Pair("GRV", text(values.grv)));
-+		out.push_back(Web::Note("Read only. Compare these readings with the cockpit HUD. Weapon order and reactor reserve are not verified yet."));
++		out.push_back(Web::Note("Release one unit before adding if the reserve is empty. Nominal component limits; damage or crew bonuses may affect usable power. Weapon order follows native component indexing."));
++		out.push_back(Web::Link("Refresh power", "@cc:power-read"));
 +		out.push_back(Web::Link("Back to engineering", "power"));
 +		return out;
++	}
++	std::vector<Web::Block> CaptainAdjustPower(const std::string& id)
++	{
++		unsigned int expectedShip = 0; char name[16]{}; int before = -1, delta = 0, used = 0;
++		std::string message;
++		if (std::sscanf(id.c_str(), "@cc:power-set:%u:%15[^:]:%d:%d%n", &expectedShip, name, &before, &delta, &used) != 4 ||
++		    used != int(id.size()) || (delta != 1 && delta != -1)) message = "Invalid power request.";
++		else {
++			auto* ship = CaptainAboard();
++			if (!ship || FormID(ship) != expectedShip || !CaptainIdle(ship) || reinterpret_cast<bool (*)()>(REL::ID(1016812).address())()) message = "Power change refused: ship unavailable, jumping or cruising.";
++			else {
++				CaptainRecord record(ship);
++				const auto parts = CaptainParts(record);
++				const auto part = std::find_if(parts.begin(), parts.end(), [&](const auto& p){return p.name == name;});
++				const int reserve = CaptainReserve(record);
++				if (part == parts.end() || part->power != before || before + delta < 0 || (delta > 0 && (reserve <= 0 || before >= part->capacity))) message = "Allocation changed or no free capacity. Refresh and retry.";
++				else {
++					// Native SetPartPower calls this exact routine with record, component, requested power, flag 4.
++					using Setter = void (*)(void*, void*, int, std::uint8_t);
++					REX::INFO("captain: POWER dispatch {} {} -> {} free={}", name, before, before+delta, reserve);
++					reinterpret_cast<Setter>(CaptainBase() + 0x21573A0)(record.ref, part->ptr, before+delta, 4);
++					int after = -1;
++					CaptainReadAt(part->ptr, 0x64, after);
++					REX::INFO("captain: POWER returned {} actual={} free={}", name, after, CaptainReserve(record));
++					message = after == before+delta ? std::string(name) + " allocation updated." : "Game declined the requested allocation.";
++				}
++			}
++		}
++		auto out = CaptainPowerStatus();
++		out.insert(out.begin(), Web::Note(message));
++		return out;
++	}
++	// Use the same native functions as Starmap Cruise's ShipboardCruiseBridge.
++	static std::uintptr_t CaptainCourseAddress()
++	{
++		const auto address = REL::ID(1016246).address() + 0x38;
++		std::uint16_t opcode = 0; std::int32_t displacement = 0;
++		if (!CaptainRead(reinterpret_cast<const void*>(address), opcode) || opcode != 0x0D8B ||
++		    !CaptainRead(reinterpret_cast<const void*>(address+2), displacement)) return 0;
++		return address + 6 + displacement;
++	}
++	std::string CaptainCheckCruise(std::uint32_t body, std::uint32_t& shipId, std::uint32_t& origin)
++	{
++		auto* ship = CaptainAboard();
++		if (!ship || !CaptainIdle(ship)) return "Board your home ship in settled flight first.";
++		shipId = FormID(ship); origin = CaptainStar(ship);
++		const auto* form = RE::TESForm::LookupByID(body);
++		if (!origin || !form || At<std::uint8_t>(form,0x2E) != 0xBA || CaptainStarOf(body) != origin) return "Destination is not in the current system.";
++		std::uint32_t current = 0;
++		if (!CaptainRead(reinterpret_cast<const void*>(CaptainCourseAddress()),current)) return "Cruise course binding unavailable.";
++		return {};
++	}
++	// Return 0 when a course is set, 1 while awaiting Cruise activation, -1 on refusal.
++	int CaptainExecuteCruise(std::uint32_t body, std::uint32_t expectedShip, std::uint32_t expectedOrigin, bool start, std::string& error)
++	{
++		std::uint32_t shipId = 0, origin = 0;
++		error = CaptainCheckCruise(body, shipId, origin);
++		if (!error.empty()) return -1;
++		if (shipId != expectedShip || origin != expectedOrigin) { error = "Ship or system changed."; return -1; }
++		const auto active = reinterpret_cast<bool (*)()>(REL::ID(1016812).address());
++		if (!active()) {
++			if (start) {
++				const bool eligible = reinterpret_cast<bool (*)()>(REL::ID(1016255).address())();
++				// Guarded free-roam activation is the route used by Starmap Cruise.
++				if (!eligible && reinterpret_cast<void* (*)(void*)>(REL::ID(119876).address())(CaptainAboard()) == Player()) { error = "Cruise activation not eligible while piloting."; return -1; }
++				REX::INFO("captain: CRUISE start body={:08X} fallback={}", body, !eligible);
++				reinterpret_cast<void (*)(bool)>(REL::ID(1016257).address())(!eligible);
++			}
++			return 1;
++		}
++		std::uint32_t current = 0;
++		if (!CaptainRead(reinterpret_cast<const void*>(CaptainCourseAddress()),current)) { error = "Course state unavailable."; return -1; }
++		if (current != body) {
++			REX::INFO("captain: CRUISE course dispatch {:08X}", body);
++			reinterpret_cast<void (*)(std::uint32_t)>(REL::ID(1016246).address())(body);
++		}
++		return 0;
++	}
++	bool CaptainCourseConfirmed(std::uint32_t body, std::uint32_t expectedShip, std::uint32_t expectedOrigin)
++	{
++		std::uint32_t shipId=0, origin=0, current=0;
++		return CaptainCheckCruise(body,shipId,origin).empty() && shipId==expectedShip && origin==expectedOrigin &&
++		       reinterpret_cast<bool (*)()>(REL::ID(1016812).address())() && CaptainRead(reinterpret_cast<const void*>(CaptainCourseAddress()),current) && current==body;
 +	}
 +	std::vector<Web::Block> CaptainCruiseList()
 +	{
@@ -279,9 +424,9 @@ index 13caedd..44bc0f6 100644
 +		std::sort(bodies.begin(), bodies.end());
 +		REX::INFO("captain: cruise list star={:08X} scanned={} matched={}", star, ids.size(), bodies.size());
 +		std::vector<Web::Block> out{Web::Pair("Current system", CaptainFormName(star)), Web::Heading("Planets and moons")};
-+		for (const auto& [name, id] : bodies) { char hex[16]; std::snprintf(hex,sizeof(hex),"%08X",id); out.push_back(Web::Pair(name, hex)); }
++		for (const auto& [name, id] : bodies) { char hex[16]; std::snprintf(hex,sizeof(hex),"%08X",id); out.push_back(Web::Link(name, std::string("@cc:cruise-go:")+hex, "Engage autopilot")); }
 +		if (bodies.empty()) out.push_back(Web::Paragraph("No matching bodies resolved."));
-+		out.push_back(Web::Note("Live destinations only. Cruise autopilot commands are not enabled yet."));
++		out.push_back(Web::Note("Select a destination to engage cruise and set its course. Phone closes automatically."));
 +		out.push_back(Web::Link("Back to cruise", "cruise"));
 +		return out;
 +	}
@@ -307,7 +452,7 @@ index 13caedd..44bc0f6 100644
 +		const auto calculating = Value(ship, calc->GetFormID());
 +		if (!std::isfinite(calculating) || calculating != 0.0f) return "Grav calculation is not idle.";
 +		if (reinterpret_cast<bool (*)()>(REL::ID(1016812).address())()) return "Disengage cruise first.";
-+		if (CaptainReadPower(ship).grv < 1) return "Grav drive is not powered or power data unavailable.";
++		if (CaptainGravPower(ship) < 1) return "Grav drive is not powered or power data unavailable.";
 +		if (!(JumpRange(ship) >= 5.0f) || !(Value(ship, kAvGravJumpFuel) > 0.0f)) return "Insufficient verified jump range or fuel capacity.";
 +		return {};
 +	}
@@ -338,14 +483,18 @@ index 13caedd..44bc0f6 100644
  
  	void Console(const std::string& a_line)
 diff --git a/plugin/src/stats.h b/plugin/src/stats.h
-index 419b596..7b32ee9 100644
+index 419b596..76d3db0 100644
 --- a/plugin/src/stats.h
 +++ b/plugin/src/stats.h
-@@ -18,6 +18,10 @@ namespace Stats
+@@ -18,6 +18,14 @@ namespace Stats
  	std::vector<Ui::InfoRow> Character();
  	std::vector<Ui::InfoRow> Ship();
  	std::vector<Ui::InfoRow> Location();
 +	std::vector<Web::Block> CaptainPowerStatus();
++	std::vector<Web::Block> CaptainAdjustPower(const std::string& id);
++	std::string CaptainCheckCruise(std::uint32_t body, std::uint32_t& shipId, std::uint32_t& origin);
++	int CaptainExecuteCruise(std::uint32_t body, std::uint32_t ship, std::uint32_t origin, bool start, std::string& error);
++	bool CaptainCourseConfirmed(std::uint32_t body, std::uint32_t ship, std::uint32_t origin);
 +	std::string CaptainCheckJump(std::uint32_t dest, std::uint32_t& shipId, std::uint32_t& origin);
 +	std::string CaptainExecuteJump(std::uint32_t dest, std::uint32_t expectedShip, std::uint32_t expectedOrigin);
 +	std::vector<Web::Block> CaptainCruiseList();
@@ -353,7 +502,7 @@ index 419b596..7b32ee9 100644
  	// player level (0 if the player is not ready); used for the level-up message
  	int PlayerLevel();
 diff --git a/plugin/src/ui.cpp b/plugin/src/ui.cpp
-index f845d6b..d113ef9 100644
+index f845d6b..2ee440e 100644
 --- a/plugin/src/ui.cpp
 +++ b/plugin/src/ui.cpp
 @@ -409,6 +409,7 @@ namespace
@@ -498,9 +647,9 @@ index f845d6b..d113ef9 100644
  					return Action::kNone;
  				}
  				if (!to.page.empty() && to.page[0] == '@') to.title = link.label;
-+				const bool captainClick = st.openedApp == kAppCaptain && CaptainLocal(w) && CaptainLocal(to) && (to.page == "@cc:jump-sol" || to.page == "@cc:jump-alpha");
++				const bool captainClick = st.openedApp == kAppCaptain && CaptainLocal(w) && CaptainLocal(to) && (to.page == "@cc:jump-sol" || to.page == "@cc:jump-alpha" || to.page.rfind("@cc:power-set:",0)==0 || to.page.rfind("@cc:cruise-go:",0)==0);
  				go(std::move(to));
-+				if (captainClick) g_captainCommand = w.page;
++				if (captainClick) { g_captainCommand = w.page; g_webLive.erase(w.page); }
  				break;
  			}
  			case Key::kLeft:
@@ -536,7 +685,7 @@ index f845d6b..d113ef9 100644
  		g_camOpen = false;
  		g_signal = -1;  // measured again by the game thread (the player may have moved since)
  		g_anim.kind = Anim::kNone;
-@@ -4625,7 +4655,15 @@ namespace Ui
+@@ -4625,7 +4655,20 @@ namespace Ui
  	std::vector<std::string> WantsWeb()
  	{
  		std::lock_guard lk(g_lock);
@@ -544,6 +693,11 @@ index f845d6b..d113ef9 100644
 +		return g_state.page == kWebPage && (Online() || CaptainLocal(g_webCur)) ? WebLiveIds(g_webCur) : std::vector<std::string>{};
 +	}
 +
++	bool HasCaptainCommand(const std::string& id)
++	{
++		std::lock_guard lk(g_lock);
++		return g_state.page == kWebPage && g_state.openedApp == kAppCaptain && CaptainLocal(g_webCur) && g_webCur.page == id && g_captainCommand == id;
++	}
 +	bool TakeCaptainCommand(const std::string& id)
 +	{
 +		std::lock_guard lk(g_lock);
@@ -554,13 +708,14 @@ index f845d6b..d113ef9 100644
  
  	void SetWeb(const std::string& a_id, std::vector<Web::Block> a_blocks)
 diff --git a/plugin/src/ui.h b/plugin/src/ui.h
-index 1d99b6f..89b648e 100644
+index 1d99b6f..db59b6d 100644
 --- a/plugin/src/ui.h
 +++ b/plugin/src/ui.h
-@@ -173,6 +173,7 @@ namespace Ui
+@@ -173,6 +173,8 @@ namespace Ui
  	// the live pages shown or included by the open browser page ("@news", "@story:0001ABCD", "@here", ...); empty if
  	// none or no signal; feed each with SetWeb
  	std::vector<std::string> WantsWeb();
++	bool HasCaptainCommand(const std::string& id);
 +	bool TakeCaptainCommand(const std::string& id);
  	void        SetWeb(const std::string& a_id, std::vector<Web::Block> a_blocks);
  	void        SetWebVars(std::map<std::string, std::string> a_vars);  // {name}, {credits}, ...
