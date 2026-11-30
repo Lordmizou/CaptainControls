@@ -11,10 +11,19 @@ index 991f3d4..064faa9 100644
  			{ "飞船中继", "Ship relay" },
  			{ "城市网络", "City network" },
 diff --git a/plugin/src/main.cpp b/plugin/src/main.cpp
-index 376e2bd..d72c29e 100644
+index 376e2bd..671a727 100644
 --- a/plugin/src/main.cpp
 +++ b/plugin/src/main.cpp
-@@ -747,6 +747,21 @@ namespace
+@@ -342,6 +342,8 @@ namespace
+ 	std::array<bool, 6>                g_navDown{};
+ 	constexpr std::size_t              kStepPhotoMode = 99;  // Step::binding value: open the game's photo mode
+ 	constexpr std::size_t              kStepAcceptMission = 98;  // Step::binding value: accept g_acceptQuest
++	constexpr std::size_t              kStepCaptainJump = 97;
++	std::uint32_t                      g_captainDest = 0, g_captainShip = 0, g_captainOrigin = 0;
+ 	std::uint32_t                      g_acceptQuest = 0;
+ 	std::uint32_t                      g_acceptWatch = 0;  // accepted remotely: track it once its objectives show
+ 	std::chrono::steady_clock::time_point g_acceptUntil{};
+@@ -747,6 +749,32 @@ namespace
  	// SolNet live pages: "@news", "@story:<quest form ID hex>", "@here", "@ship", "@me"
  	std::vector<Web::Block> LivePage(const std::string& a_id)
  	{
@@ -23,20 +32,45 @@ index 376e2bd..d72c29e 100644
 +			if (GameMenuOpen()) return {Web::Paragraph("Close the game menu and retry.")};
 +			return Stats::CaptainCruiseList();
 +		}
-+		if (a_id == "@cc:eng-plus" || a_id == "@cc:eng-minus") {
-+			if (!Ui::TakeCaptainCommand(a_id)) return {Web::Paragraph("No new command submitted. Return to Engineering to issue a fresh command."), Web::Link("Back to engineering", "power")};
++		if (a_id == "@cc:power-read") {
 +			if (GameMenuOpen()) return {Web::Paragraph("Close the game menu and retry.")};
-+			return Stats::CaptainPowerTest(a_id == "@cc:eng-plus" ? 1 : -1);
++			return Stats::CaptainPowerStatus();
 +		}
 +		if (a_id == "@cc:select-sol" || a_id == "@cc:select-alpha") {
 +			const std::string name = a_id == "@cc:select-sol" ? "Sol" : "Alpha Centauri";
-+			REX::INFO("captain: interstellar destination selected {} (UI test only)", name);
-+			return {Web::Pair("Selected destination", name), Web::Note("Selection recorded. Direct FTL dispatch is not enabled in this test build."), Web::Link("Back to FTL", "ftl")};
++			return {Web::Pair("Selected destination", name), Web::Note("Experimental native jump. Power GRV first and disengage cruise. The phone will close before the request."), Web::Link("Engage grav drive", a_id == "@cc:select-sol" ? "@cc:jump-sol" : "@cc:jump-alpha"), Web::Link("Back to FTL", "ftl")};
++		}
++		if (a_id == "@cc:jump-sol" || a_id == "@cc:jump-alpha") {
++			if (!Ui::TakeCaptainCommand(a_id)) return {Web::Paragraph("No fresh command. Return to FTL and confirm again."), Web::Link("Back to FTL", "ftl")};
++			if (GameMenuOpen() || !g_steps.empty()) return {Web::Paragraph("Another action is active. Retry from FTL."), Web::Link("Back to FTL", "ftl")};
++			const std::uint32_t dest = a_id == "@cc:jump-sol" ? 0x5E5CB : 0x5E60A;
++			std::uint32_t ship = 0, origin = 0;
++			const auto error = Stats::CaptainCheckJump(dest, ship, origin);
++			if (!error.empty()) return {Web::Paragraph(error), Web::Link("Back to FTL", "ftl")};
++			if (!Perform(kBindings[1])) return {Web::Paragraph("Phone close refused; jump cancelled."), Web::Link("Back to FTL", "ftl")};
++			g_captainDest = dest; g_captainShip = ship; g_captainOrigin = origin;
++			g_steps.push_back({std::chrono::steady_clock::now() + std::chrono::milliseconds(2500), kStepCaptainJump});
++			REX::INFO("captain: jump queued after phone close");
++			return {Web::Paragraph("Jump request queued.")};
 +		}
  		if (a_id == "@ssnn") return Stats::News({});
  		if (a_id.rfind("@ssnnlist:", 0) == 0) return Stats::News(a_id.substr(10));
  		if (a_id.rfind("@ssnn:", 0) == 0) return Stats::NewsStory(std::uint32_t(std::strtoul(a_id.c_str() + 6, nullptr, 16)));
-@@ -1130,7 +1145,7 @@ namespace
+@@ -1027,7 +1055,12 @@ namespace
+ 		if (!g_steps.empty() && std::chrono::steady_clock::now() >= g_steps.front().at) {
+ 			const auto b = g_steps.front().binding;
+ 			g_steps.pop_front();
+-			if (b == kStepPhotoMode) {
++			if (b == kStepCaptainJump) {
++				const auto dest = g_captainDest, ship = g_captainShip, origin = g_captainOrigin;
++				g_captainDest = g_captainShip = g_captainOrigin = 0;
++				const auto error = (!dest || g_open || GameMenuOpen()) ? std::string("Phone or game menu is open; jump cancelled.") : Stats::CaptainExecuteJump(dest, ship, origin);
++				if (!error.empty()) { REX::INFO("captain: jump refused: {}", error); Stats::HudNotify(error); }
++			} else if (b == kStepPhotoMode) {
+ 				OpenPhotoMode();
+ 			} else if (b == kStepAcceptMission) {
+ 				if (Quests::AcceptMission(g_acceptQuest)) {
+@@ -1130,7 +1163,7 @@ namespace
  				                  id.rfind("@missions:", 0) == 0 || id.rfind("@mission:", 0) == 0 || id.rfind("@friend:", 0) == 0 ||
  				                  id == "@forum" || id.rfind("@board:", 0) == 0 || id.rfind("@thread:", 0) == 0 || id.rfind("@mail", 0) == 0 ||
  				                  id.rfind("@search:", 0) == 0 || id == "@trending" || id == "@bounty" || id == "@homes";
@@ -46,81 +80,273 @@ index 376e2bd..d72c29e 100644
  				// pages that hand out pay tokens keep them for a while
  				const bool order = id.rfind("@buy:", 0) == 0 || id.rfind("@sellitem:", 0) == 0 || id == "@bounty" || id == "@sell" || id.rfind("@sell:", 0) == 0;
 diff --git a/plugin/src/stats.cpp b/plugin/src/stats.cpp
-index 13caedd..2b46dc5 100644
+index 13caedd..c4ba193 100644
 --- a/plugin/src/stats.cpp
 +++ b/plugin/src/stats.cpp
-@@ -753,6 +753,56 @@ namespace Stats
+@@ -33,6 +33,14 @@
+ #include <fstream>
+ #include <map>
+ 
++#ifndef NOMINMAX
++#define NOMINMAX
++#endif
++#ifndef WIN32_LEAN_AND_MEAN
++#define WIN32_LEAN_AND_MEAN
++#endif
++#include <windows.h>
++
+ namespace
+ {
+ 	constexpr REL::ID kGetValue{ 118329 };
+@@ -753,6 +761,231 @@ namespace Stats
  		return out;
  	}
  
-+	// Captain app: only commands explicitly selected by the player. Never poll a power setter.
-+	void* CaptainAboard()
++	// Captain v0.3. Native reads are explicit phone actions; no power setters or console power commands.
++	// All new addresses are checked against the 1.16.244 executable before use.
++	static std::uintptr_t CaptainBase()
 +	{
++		return reinterpret_cast<std::uintptr_t>(GetModuleHandleW(nullptr));
++	}
++	template <class T> static bool CaptainRead(const void* ptr, T& out)
++	{
++		SIZE_T got = 0;
++		return ptr && ReadProcessMemory(GetCurrentProcess(), ptr, &out, sizeof(T), &got) && got == sizeof(T);
++	}
++	template <class T> static bool CaptainReadAt(const void* ptr, std::size_t offset, T& out)
++	{
++		return ptr && CaptainRead(reinterpret_cast<const void*>(reinterpret_cast<std::uintptr_t>(ptr) + offset), out);
++	}
++	static bool CaptainRuntime()
++	{
++		const auto base = CaptainBase();
++		std::uint32_t pe = 0, signature = 0, stamp = 0, image = 0;
++		const auto* module = reinterpret_cast<const void*>(base);
++		return base && CaptainReadAt(module, 0x3c, pe) && pe < 0x1000 &&
++		       CaptainReadAt(module, pe, signature) && signature == 0x4550 &&
++		       CaptainReadAt(module, pe + 8, stamp) && stamp == 0x6A1E0C18 &&
++		       CaptainReadAt(module, pe + 24 + 56, image) && image == 0x089C2000 &&
++		       REL::ID(119842).address() == base + 0x210E240 &&
++		       REL::ID(124608).address() == base + 0x231F9B0 &&
++		       REL::ID(120481).address() == base + 0x215A400;
++	}
++	static void* CaptainAboard()
++	{
++		if (!CaptainRuntime()) return nullptr;
 +		auto* p = Player();
 +		if (!p || !At<void*>(p, 0xB0)) return nullptr;
-+		using ship_t = void* (*)(void*, bool);
-+		auto* aboard = reinterpret_cast<ship_t>(kGetSpaceship.address())(p, true);
++		using ShipFn = void* (*)(void*, bool);
++		auto* aboard = reinterpret_cast<ShipFn>(kGetSpaceship.address())(p, true);
 +		if (!aboard) return nullptr;
 +		HomeShip home;
 +		if (home.ref != aboard) return nullptr;
 +		const auto* galaxy = RE::TESForm::LookupByID(0x00018343);
 +		if (!galaxy || At<const void*>(aboard, 0xB0) != galaxy) return nullptr;
-+		return aboard; // borrowed from the player, not from HomeShip's acquired reference
++		return aboard;
 +	}
-+
-+	std::vector<Web::Block> CaptainPowerTest(int delta)
++	static std::uint32_t CaptainStarOf(std::uint32_t body)
 +	{
-+		REX::INFO("captain: engine power probe begin delta={}", delta);
-+		auto* ship = CaptainAboard();
-+		if (!ship || (delta != 1 && delta != -1)) return {Web::Paragraph("Refused: not aboard your home ship in space.")};
-+		const auto initiated = Value(ship, 0x0000821D);
-+		if (!std::isfinite(initiated) || initiated != 0.0f) return {Web::Paragraph("Refused: jump state not idle.")};
-+		using LookupName = RE::TESForm* (*)(const char*);
-+		const auto* calc = reinterpret_cast<LookupName>(REL::ID(47403).address())("SpaceshipGravJumpCalculation");
-+		if (!calc) return {Web::Paragraph("Refused: grav calculation state unavailable.")};
-+		const auto calculating = Value(ship, calc->GetFormID());
-+		if (!std::isfinite(calculating) || calculating != 0.0f) return {Web::Paragraph("Refused: grav calculation not idle.")};
-+		using CruiseActive = bool (*)();
-+		if (reinterpret_cast<CruiseActive>(REL::ID(1016812).address())()) return {Web::Paragraph("Refused: cruise active.")};
-+		const auto id = reinterpret_cast<RE::TESForm*>(ship)->GetFormID();
-+		char target[16]; std::snprintf(target, sizeof(target), "%08X", id);
-+		const std::string command = std::string(target) + (delta > 0 ? ".addpower eng 1" : ".removepower eng 1");
-+		REX::INFO("captain: console power dispatch {}", command);
-+		RunNative(kExecuteConsole, command);
-+		REX::INFO("captain: console power dispatch returned");
-+		return { Web::Paragraph("Engine power command submitted. Allocation is not yet verified; inspect ship power after this test."),
-+		         Web::Note("No reactor or power-memory override is used."), Web::Link("Back to engineering", "power") };
++		if (!body) return 0;
++		std::uint32_t star = 0;
++		using Fn = std::uint32_t* (*)(std::uint32_t*, std::uint32_t);
++		reinterpret_cast<Fn>(REL::ID(124608).address())(&star, body);
++		return star == 0xffffffffu ? 0 : star;
 +	}
-+
++	static std::uint32_t CaptainStar(void* ship)
++	{
++		if (!ship) return 0;
++		std::uint32_t body = 0;
++		using Fn = std::uint32_t* (*)(std::uint32_t*, void*);
++		reinterpret_cast<Fn>(REL::ID(1015263).address())(&body, ship);
++		return CaptainStarOf(body);
++	}
++	static std::string CaptainFormName(std::uint32_t id)
++	{
++		if (!id) return "Unavailable";
++		const auto name = Name(RE::TESForm::LookupByID(id));
++		if (!name.empty()) return name;
++		char text[20]; std::snprintf(text, sizeof(text), "%08X", id);
++		return text;
++	}
++	// The native SpaceshipReference.GetPartPower (RVA 1F20D50 / 1F2F9C0) acquires this
++	// two-pointer record, then reads +64 from its power component. Mirror the native release.
++	struct CaptainRecord
++	{
++		void* ref = nullptr;
++		void* control = nullptr;
++		explicit CaptainRecord(void* ship)
++		{
++			using Fn = void* (*)(CaptainRecord*, std::uint32_t);
++			reinterpret_cast<Fn>(REL::ID(120481).address())(this, FormID(ship));
++		}
++		~CaptainRecord()
++		{
++			if (control) {
++				auto* count = reinterpret_cast<volatile LONG64*>(reinterpret_cast<std::uintptr_t>(control) - 0x20);
++				if (InterlockedExchangeAdd64(count, -0x100000001LL) == 0x100000001LL) {
++					using Release = void (*)(void*);
++					reinterpret_cast<Release>(REL::ID(126666).address())(const_cast<LONG64*>(count));
++				}
++			}
++		}
++		CaptainRecord(const CaptainRecord&) = delete;
++		CaptainRecord& operator=(const CaptainRecord&) = delete;
++	};
++	struct CaptainPower
++	{
++		int eng = -1, shd = -1, grv = -1;
++		std::vector<int> weapons;
++	};
++	static CaptainPower CaptainReadPower(void* ship)
++	{
++		CaptainPower out;
++		REX::INFO("captain: power acquire ship={:08X}", FormID(ship));
++		CaptainRecord record(ship);
++		if (!record.ref || !record.control) return out;
++		std::uint32_t count = 0;
++		void** parts = nullptr;
++		if (!CaptainReadAt(record.ref, 0x30, count) || count > 64 || !CaptainReadAt(record.ref, 0x38, parts) || !parts) return out;
++		REX::INFO("captain: power record part count={}", count);
++		const auto base = CaptainBase();
++		void* eng = nullptr; void* shd = nullptr; void* grv = nullptr;
++		CaptainRead(reinterpret_cast<void*>(base + 0x5EA09A8), eng);
++		CaptainRead(reinterpret_cast<void*>(base + 0x5EA0E20), shd);
++		CaptainRead(reinterpret_cast<void*>(base + 0x5EA0F28), grv);
++		for (std::uint32_t i = 0; i < count; ++i) {
++			void* part = nullptr; void* av = nullptr; void* weapon = nullptr;
++			int power = -1;
++			if (!CaptainReadAt(parts, i * sizeof(void*), part) || !part ||
++			    !CaptainReadAt(part, 0x28, av) || !CaptainReadAt(part, 0x18, weapon) ||
++			    !CaptainReadAt(part, 0x64, power) || power < 0 || power > 100) continue;
++			if (eng && av == eng) out.eng = power;
++			if (shd && av == shd) out.shd = power;
++			if (grv && av == grv) out.grv = power;
++			if (weapon) out.weapons.push_back(power);
++		}
++		REX::INFO("captain: power read ENG={} SHD={} GRV={} weapons={}", out.eng, out.shd, out.grv, out.weapons.size());
++		return out;
++	}
++	std::vector<Web::Block> CaptainPowerStatus()
++	{
++		REX::INFO("captain: power status begin (read only)");
++		auto* ship = CaptainAboard();
++		if (!ship) return {Web::Paragraph("Unavailable: board your home ship in space on runtime 1.16.244."), Web::Link("Back to engineering", "power")};
++		const auto values = CaptainReadPower(ship);
++		auto text = [](int v) { return v < 0 ? std::string("Unavailable") : std::to_string(v); };
++		std::vector<Web::Block> out{Web::Heading("Allocated power // live snapshot"), Web::Pair("Reactor rating", Num(Value(ship, kAvMaxPower)))};
++		for (std::size_t i = 0; i < values.weapons.size(); ++i) {
++			out.push_back(Web::Pair("W" + std::to_string(i), text(values.weapons[i])));
++		}
++		out.push_back(Web::Pair("ENG", text(values.eng)));
++		out.push_back(Web::Pair("SHD", text(values.shd)));
++		out.push_back(Web::Pair("GRV", text(values.grv)));
++		out.push_back(Web::Note("Read only. Compare these readings with the cockpit HUD. Weapon order and reactor reserve are not verified yet."));
++		out.push_back(Web::Link("Back to engineering", "power"));
++		return out;
++	}
 +	std::vector<Web::Block> CaptainCruiseList()
 +	{
-+		// This phone library does not expose the galaxy APIs used by Starmap Cruise.
-+		// Keep the app navigable without invoking unverified native functions.
-+		REX::INFO("captain: local destination discovery unavailable in compatibility build");
-+		return {Web::Heading("Current-system planets and moons"),
-+		        Web::Paragraph("Live destination discovery is temporarily unavailable in this build."),
-+		        Web::Note("Use the existing Starmap Cruise interface for local travel."),
-+		        Web::Link("Back to cruise", "cruise")};
++		REX::INFO("captain: local destination discovery begin");
++		auto* ship = CaptainAboard();
++		const auto star = CaptainStar(ship);
++		if (!star) return {Web::Paragraph("Current system unavailable."), Web::Link("Back to cruise", "cruise")};
++		// Copy planet IDs under the same form-map read lock used by the stock phone.
++		// Resolve galaxy membership only AFTER releasing the lock (native calls can lock the map).
++		std::vector<std::uint32_t> ids;
++		auto* map = *reinterpret_cast<std::uint8_t**>(kAllForms.address());
++		if (map) {
++			auto* lock = reinterpret_cast<RE::BSReadWriteLock*>(map + 0x30);
++			ids.reserve(16384);
++			lock->LockRead();
++			const auto* entries = *reinterpret_cast<const std::uint8_t* const*>(map + 0x10);
++			const auto capacity = *reinterpret_cast<const std::uint64_t*>(map + 0x18);
++			for (std::uint64_t i = 0; entries && i < capacity && i < (1ull << 26); ++i) {
++				const auto* e = entries + i * 0x18;
++				const auto* f = *reinterpret_cast<const RE::TESForm* const*>(e + 8);
++				if (f && *reinterpret_cast<const std::uint32_t*>(e) == f->GetFormID() && At<std::uint8_t>(f, 0x2E) == 0xBA && ids.size() < 16384) ids.push_back(f->GetFormID());
++			}
++			lock->UnlockRead();
++		}
++		std::vector<std::pair<std::string,std::uint32_t>> bodies;
++		for (const auto id : ids) if (CaptainStarOf(id) == star) bodies.emplace_back(CaptainFormName(id), id);
++		std::sort(bodies.begin(), bodies.end());
++		REX::INFO("captain: cruise list star={:08X} scanned={} matched={}", star, ids.size(), bodies.size());
++		std::vector<Web::Block> out{Web::Pair("Current system", CaptainFormName(star)), Web::Heading("Planets and moons")};
++		for (const auto& [name, id] : bodies) { char hex[16]; std::snprintf(hex,sizeof(hex),"%08X",id); out.push_back(Web::Pair(name, hex)); }
++		if (bodies.empty()) out.push_back(Web::Paragraph("No matching bodies resolved."));
++		out.push_back(Web::Note("Live destinations only. Cruise autopilot commands are not enabled yet."));
++		out.push_back(Web::Link("Back to cruise", "cruise"));
++		return out;
++	}
++	// Direct route test: known one-hop system/body pairs captured from the working native map jumps.
++	// AlwaysRemote=1 is required so we never silently fall back to ordinary fast travel.
++	std::string CaptainCheckJump(std::uint32_t dest, std::uint32_t& shipId, std::uint32_t& origin)
++	{
++		REX::INFO("captain: jump preflight dest={:08X}", dest);
++		auto* ship = CaptainAboard();
++		if (!ship) return "Board your home ship in space.";
++		shipId = FormID(ship); origin = CaptainStar(ship);
++		if (!((origin == 0x5E60A && dest == 0x5E5CB) || (origin == 0x5E5CB && dest == 0x5E60A))) return "This test supports only Sol to Alpha Centauri and the reverse.";
++		const auto rgj = GetModuleHandleW(L"RemoteGravJump.dll");
++		using Status = std::uint32_t (*)();
++		const auto status = rgj ? reinterpret_cast<Status>(GetProcAddress(rgj, "RGJ_GetStatus")) : nullptr;
++		if (!status || status() != 3 || !GetModuleHandleW(L"FTLSeamless.dll")) return "FTL and RemoteGravJump automatic mode must be active.";
++		const auto initiated = Value(ship, 0x0000821D);
++		// ID 47403 accepts a BSFixedString reference, NOT a const char*.
++		const RE::BSFixedString calcName{ "SpaceshipGravJumpCalculation" };
++		using Lookup = RE::TESForm* (*)(const RE::BSFixedString*);
++		const auto* calc = reinterpret_cast<Lookup>(REL::ID(47403).address())(&calcName);
++		if (!calc || At<std::uint8_t>(calc, 0x2E) != 0x6D || !std::isfinite(initiated) || initiated != 0.0f) return "Jump state unavailable or active.";
++		const auto calculating = Value(ship, calc->GetFormID());
++		if (!std::isfinite(calculating) || calculating != 0.0f) return "Grav calculation is not idle.";
++		if (reinterpret_cast<bool (*)()>(REL::ID(1016812).address())()) return "Disengage cruise first.";
++		if (CaptainReadPower(ship).grv < 1) return "Grav drive is not powered or power data unavailable.";
++		if (!(JumpRange(ship) >= 5.0f) || !(Value(ship, kAvGravJumpFuel) > 0.0f)) return "Insufficient verified jump range or fuel capacity.";
++		return {};
++	}
++	std::string CaptainExecuteJump(std::uint32_t dest, std::uint32_t expectedShip, std::uint32_t expectedOrigin)
++	{
++		std::uint32_t shipId = 0, origin = 0;
++		const auto error = CaptainCheckJump(dest, shipId, origin);
++		if (!error.empty()) return error;
++		if (shipId != expectedShip || origin != expectedOrigin) return "Ship or system changed; request cancelled.";
++		auto* ship = CaptainAboard();
++		if (!ship || FormID(ship) != shipId) return "Ship unavailable.";
++		const std::uint32_t body = dest == 0x5E5CB ? 0x3F59A : 0x5E30E;
++		const auto* target = RE::TESForm::LookupByID(body);
++		if (!target || At<std::uint8_t>(target, 0x2E) != 0xBA || CaptainStarOf(body) != dest) return "Destination body could not be verified.";
++		// 119842 consumes a count/capacity/pairs descriptor. 17E9FB0 copies the pair
++		// into engine-owned storage (the route is the SOURCE, not the destination).
++		struct Route { std::uint32_t count, capacity; std::uint32_t* pairs; };
++		std::uint32_t pairs[8]{ dest, body, 0, 0, 0, 0, 0, 0 };
++		Route route{1, 4, pairs};
++		REX::INFO("captain: DIRECT REQUEST ship={:08X} origin={:08X} star={:08X} body={:08X}", shipId, origin, dest, body);
++		using Request = void (*)(void*, Route*);
++		reinterpret_cast<Request>(REL::ID(119842).address())(ship, &route);
++		REX::INFO("captain: DIRECT REQUEST returned (FTL capture not yet verified)");
++		return {};
 +	}
 +
  	void HudNotify(const std::string& a_utf8) { RunNative(kNotification, a_utf8); }
  
  	void Console(const std::string& a_line)
 diff --git a/plugin/src/stats.h b/plugin/src/stats.h
-index 419b596..8f0db44 100644
+index 419b596..7b32ee9 100644
 --- a/plugin/src/stats.h
 +++ b/plugin/src/stats.h
-@@ -18,6 +18,8 @@ namespace Stats
+@@ -18,6 +18,10 @@ namespace Stats
  	std::vector<Ui::InfoRow> Character();
  	std::vector<Ui::InfoRow> Ship();
  	std::vector<Ui::InfoRow> Location();
-+	std::vector<Web::Block> CaptainPowerTest(int delta);
++	std::vector<Web::Block> CaptainPowerStatus();
++	std::string CaptainCheckJump(std::uint32_t dest, std::uint32_t& shipId, std::uint32_t& origin);
++	std::string CaptainExecuteJump(std::uint32_t dest, std::uint32_t expectedShip, std::uint32_t expectedOrigin);
 +	std::vector<Web::Block> CaptainCruiseList();
  
  	// player level (0 if the player is not ready); used for the level-up message
  	int PlayerLevel();
 diff --git a/plugin/src/ui.cpp b/plugin/src/ui.cpp
-index f845d6b..c49a9bb 100644
+index f845d6b..d113ef9 100644
 --- a/plugin/src/ui.cpp
 +++ b/plugin/src/ui.cpp
 @@ -409,6 +409,7 @@ namespace
@@ -265,7 +491,7 @@ index f845d6b..c49a9bb 100644
  					return Action::kNone;
  				}
  				if (!to.page.empty() && to.page[0] == '@') to.title = link.label;
-+				const bool captainClick = st.openedApp == kAppCaptain && CaptainLocal(w) && CaptainLocal(to) && (to.page == "@cc:eng-plus" || to.page == "@cc:eng-minus");
++				const bool captainClick = st.openedApp == kAppCaptain && CaptainLocal(w) && CaptainLocal(to) && (to.page == "@cc:jump-sol" || to.page == "@cc:jump-alpha");
  				go(std::move(to));
 +				if (captainClick) g_captainCommand = w.page;
  				break;

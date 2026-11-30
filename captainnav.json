@@ -9,13 +9,10 @@
       "title": "Captain Command",
       "blocks": [
         {
-          "note": "LOCAL SHIP NETWORK // TEST BUILD 0.2"
+          "note": "LOCAL SHIP NETWORK // TEST BUILD 0.3"
         },
         {
-          "kv": [
-            "Current system",
-            "{system}"
-          ]
+          "note": "Use Cruise Navigation to resolve your actual current system."
         },
         {
           "kv": [
@@ -52,7 +49,7 @@
       "title": "Interstellar navigation",
       "blocks": [
         {
-          "note": "Destination selection test. No jump command is sent in this build."
+          "note": "EXPERIMENTAL // Direct jump between Sol and Alpha Centauri only. Confirm and the phone will close."
         },
         {
           "link": "Sol",
@@ -68,7 +65,7 @@
       "title": "Sol",
       "blocks": [
         {
-          "p": "Select Sol for the first phone route test."
+          "p": "Select Sol, then confirm Engage grav drive."
         },
         {
           "link": "Confirm destination selection",
@@ -84,7 +81,7 @@
       "title": "Alpha Centauri",
       "blocks": [
         {
-          "p": "Select Alpha Centauri for the first phone route test."
+          "p": "Select Alpha Centauri, then confirm Engage grav drive."
         },
         {
           "link": "Confirm destination selection",
@@ -100,18 +97,12 @@
       "title": "Cruise navigation",
       "blocks": [
         {
-          "kv": [
-            "Current system",
-            "{system}"
-          ]
-        },
-        {
           "link": "Read local destinations",
           "to": "@cc:cruise-list",
-          "sub": "Read-only planets and moons"
+          "sub": "Live planets and moons in your current system"
         },
         {
-          "note": "Autopilot dispatch remains disabled in this diagnostic build."
+          "note": "Discovery only. Autopilot dispatch remains disabled."
         }
       ]
     },
@@ -119,56 +110,19 @@
       "title": "Engineering",
       "blocks": [
         {
-          "note": "TEST ONLY // Run at rest, in space, on a disposable save."
+          "note": "LIVE READ TEST // No power setters in this build."
+        },
+        {
+          "link": "Read allocated power",
+          "to": "@cc:power-read",
+          "sub": "Engine, shield, grav drive and detected weapons"
         },
         {
           "link": "View ship / reactor status",
           "to": "@cc:status"
         },
         {
-          "link": "Engine +1",
-          "to": "engplus",
-          "sub": "Test the built-in power command"
-        },
-        {
-          "link": "Engine -1",
-          "to": "engminus",
-          "sub": "Test the built-in power command"
-        },
-        {
-          "note": "GRV, shields and weapons remain locked until the first allocation command is verified. No simulated power values."
-        }
-      ]
-    },
-    "engplus": {
-      "title": "Confirm: Engine +1",
-      "blocks": [
-        {
-          "p": "Submit one native console power command to your home ship. Make sure a reactor point is free."
-        },
-        {
-          "link": "Execute once",
-          "to": "@cc:eng-plus"
-        },
-        {
-          "link": "Cancel",
-          "to": "power"
-        }
-      ]
-    },
-    "engminus": {
-      "title": "Confirm: Engine -1",
-      "blocks": [
-        {
-          "p": "Submit one native console power command to your home ship. Ensure at least one engine point is allocated."
-        },
-        {
-          "link": "Execute once",
-          "to": "@cc:eng-minus"
-        },
-        {
-          "link": "Cancel",
-          "to": "power"
+          "note": "Compare the real allocations with the cockpit HUD before we unlock redistribution."
         }
       ]
     }
