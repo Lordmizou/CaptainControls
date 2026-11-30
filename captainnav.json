@@ -9,10 +9,7 @@
       "title": "Captain Command",
       "blocks": [
         {
-          "note": "LOCAL SHIP NETWORK // CAPTAIN CONTROLS 0.4"
-        },
-        {
-          "note": "Select a navigation or engineering function."
+          "note": "LOCAL SHIP NETWORK // CAPTAIN CONTROLS 0.4.2"
         },
         {
           "kv": [
@@ -35,13 +32,11 @@
         },
         {
           "link": "Engineering",
-          "to": "power",
-          "sub": "Reactor and power allocation"
+          "to": "@cc:power-read",
+          "sub": "Reactor and power routing"
         },
         {
-          "link": "Ship status",
-          "to": "@cc:status",
-          "sub": "Existing live ship telemetry"
+          "note": "Hold Backspace to return to Captain Command."
         }
       ]
     },
@@ -68,23 +63,6 @@
           "link": "Select destination",
           "to": "@cc:cruise-list",
           "sub": "Current-system planets and moons"
-        }
-      ]
-    },
-    "power": {
-      "title": "Engineering",
-      "blocks": [
-        {
-          "link": "Power routing",
-          "to": "@cc:power-read",
-          "sub": "Live allocations and +/- controls"
-        },
-        {
-          "link": "Ship status",
-          "to": "@cc:status"
-        },
-        {
-          "note": "Experimental power changes. Test outside FTL and cruise."
         }
       ]
     }

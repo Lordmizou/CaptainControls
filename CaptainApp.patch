@@ -11,7 +11,7 @@ index 991f3d4..064faa9 100644
  			{ "飞船中继", "Ship relay" },
  			{ "城市网络", "City network" },
 diff --git a/plugin/src/main.cpp b/plugin/src/main.cpp
-index 376e2bd..9e20f6f 100644
+index 376e2bd..7df25a6 100644
 --- a/plugin/src/main.cpp
 +++ b/plugin/src/main.cpp
 @@ -342,6 +342,11 @@ namespace
@@ -26,23 +26,37 @@ index 376e2bd..9e20f6f 100644
  	std::uint32_t                      g_acceptQuest = 0;
  	std::uint32_t                      g_acceptWatch = 0;  // accepted remotely: track it once its objectives show
  	std::chrono::steady_clock::time_point g_acceptUntil{};
-@@ -747,6 +752,44 @@ namespace
+@@ -679,7 +684,7 @@ namespace
+ 
+ 	bool g_padNavHold = false;  // controller buttons used to open / close are still held
+ 
+-	constexpr float kBackHoldSeconds = 0.6f;  // Back held this long: the open app's first page
++	constexpr float kBackHoldSeconds = 0.6f;  // Back held this long: Captain Command
+ 
+ 	constexpr float kMusicDuck = 0.10f;  // music volume factor during dialogue
+ 
+@@ -747,6 +752,49 @@ namespace
  	// SolNet live pages: "@news", "@story:<quest form ID hex>", "@here", "@ship", "@me"
  	std::vector<Web::Block> LivePage(const std::string& a_id)
  	{
-+		if (a_id == "@cc:status") return Stats::Blocks(Stats::Ship());
 +		if (a_id == "@cc:cruise-list") {
 +			if (GameMenuOpen()) return {Web::Paragraph("Close the game menu and retry.")};
 +			return Stats::CaptainCruiseList();
 +		}
 +		if (a_id == "@cc:power-read") {
-+			if (GameMenuOpen()) return {Web::Paragraph("Close the game menu and retry.")};
++			const auto command = Ui::PendingCaptainPowerCommand();
++			if (GameMenuOpen()) {
++				if (!command.empty()) Ui::TakeCaptainCommand(command);
++				return {Web::Paragraph("Close the game menu and reopen Engineering.")};
++			}
++			if (!command.empty() && Ui::TakeCaptainCommand(command)) {
++				if (!g_steps.empty() || command == "@cc:power-refresh") return Stats::CaptainPowerStatus();
++				return Stats::CaptainAdjustPower(command);
++			}
 +			return Stats::CaptainPowerStatus();
 +		}
-+		if (a_id.rfind("@cc:power-set:",0) == 0) {
-+			if (!Ui::TakeCaptainCommand(a_id) || GameMenuOpen() || !g_steps.empty()) return Stats::CaptainPowerStatus();
-+			return Stats::CaptainAdjustPower(a_id);
-+		}
++		// Legacy links are display-only: adjustments must originate on the routing panel.
++		if (a_id.rfind("@cc:power-set:",0) == 0) return {Web::Paragraph("Return to Engineering to adjust power.")};
 +		if (a_id.rfind("@cc:cruise-go:",0) == 0) {
 +			if (!Ui::TakeCaptainCommand(a_id) || GameMenuOpen() || !g_steps.empty()) return {Web::Paragraph("No fresh cruise command or another action is active."),Web::Link("Back to cruise", "cruise")};
 +			const auto body = std::uint32_t(std::strtoul(a_id.c_str()+14,nullptr,16));
@@ -71,7 +85,65 @@ index 376e2bd..9e20f6f 100644
  		if (a_id == "@ssnn") return Stats::News({});
  		if (a_id.rfind("@ssnnlist:", 0) == 0) return Stats::News(a_id.substr(10));
  		if (a_id.rfind("@ssnn:", 0) == 0) return Stats::NewsStory(std::uint32_t(std::strtoul(a_id.c_str() + 6, nullptr, 16)));
-@@ -1027,7 +1070,25 @@ namespace
+@@ -918,11 +966,33 @@ namespace
+ 			g_padNavHold = false;
+ 		}
+ 
+-		// phone navigation: arrows, Enter, Backspace (unbound in the game by default)
++		// Backspace short/long are mutually exclusive. A held key across a menu/phone close is cancelled.
++		{
++			static bool wasDown = false, eligible = false, longDone = false;
++			static std::chrono::steady_clock::time_point since{};
++			const bool down = (GetAsyncKeyState(0x08) & 0x8000) != 0;
++			const bool canNavigate = g_open && g_steps.empty() && !menu;
++			const auto now = std::chrono::steady_clock::now();
++			if (!canNavigate) eligible = false;
++			if (down && !wasDown) { since = now; eligible = canNavigate; longDone = false; }
++			if (down && eligible && !longDone && now-since >= std::chrono::duration<float>(kBackHoldSeconds)) {
++				longDone = true;
++				Ui::SetPadPrompts(false);
++				Navigate(Ui::Key::kBackHold);
++			} else if (!down && wasDown) {
++				if (eligible && !longDone && canNavigate) {
++					Ui::SetPadPrompts(false);
++					Navigate(now-since >= std::chrono::duration<float>(kBackHoldSeconds) ? Ui::Key::kBackHold : Ui::Key::kBack);
++				}
++				eligible = false;
++			}
++			wasDown = down;
++		}
++		// phone navigation: arrows and Enter
+ 		if (g_open && g_steps.empty()) {
+ 			constexpr std::pair<int, Ui::Key> nav[] = {
+ 				{ 0x26, Ui::Key::kUp }, { 0x28, Ui::Key::kDown }, { 0x25, Ui::Key::kLeft },
+-				{ 0x27, Ui::Key::kRight }, { 0x0D, Ui::Key::kEnter }, { 0x08, Ui::Key::kBack },
++				{ 0x27, Ui::Key::kRight }, { 0x0D, Ui::Key::kEnter },
+ 			};
+ 			for (std::size_t i = 0; i < std::size(nav); ++i) {
+ 				if (KeyEdge(nav[i].first, g_navDown[i]) && !menu) {
+@@ -930,20 +1000,7 @@ namespace
+ 					Navigate(nav[i].second);
+ 				}
+ 			}
+-			// Backspace held: the open app's first page (once per press)
+-			{
+-				static std::chrono::steady_clock::time_point since{};
+-				static bool                                  done = false;
+-				if (!(GetAsyncKeyState(0x08) & 0x8000) || menu) {
+-					since = {};
+-					done = menu;  // held through the menu: not a new press
+-				} else if (since == std::chrono::steady_clock::time_point{}) {
+-					since = std::chrono::steady_clock::now();
+-				} else if (!done && std::chrono::steady_clock::now() - since >= std::chrono::duration<float>(kBackHoldSeconds)) {
+-					done = true;
+-					Navigate(Ui::Key::kBackHold);
+-				}
+-			}
++
+ 			if (!g_padNavHold) {
+ 				constexpr std::pair<std::uint32_t, Ui::Key> padNav[] = {
+ 					{ Gamepad::kUp, Ui::Key::kUp }, { Gamepad::kDown, Ui::Key::kDown }, { Gamepad::kLeft, Ui::Key::kLeft },
+@@ -1027,7 +1084,25 @@ namespace
  		if (!g_steps.empty() && std::chrono::steady_clock::now() >= g_steps.front().at) {
  			const auto b = g_steps.front().binding;
  			g_steps.pop_front();
@@ -98,7 +170,7 @@ index 376e2bd..9e20f6f 100644
  				OpenPhotoMode();
  			} else if (b == kStepAcceptMission) {
  				if (Quests::AcceptMission(g_acceptQuest)) {
-@@ -1124,13 +1185,13 @@ namespace
+@@ -1124,13 +1199,13 @@ namespace
  			}
  			for (const auto& id : ids) {
  				auto [it, added] = nextWeb.try_emplace(id, now);
@@ -115,7 +187,7 @@ index 376e2bd..9e20f6f 100644
  				// pages that hand out pay tokens keep them for a while
  				const bool order = id.rfind("@buy:", 0) == 0 || id.rfind("@sellitem:", 0) == 0 || id == "@bounty" || id == "@sell" || id.rfind("@sell:", 0) == 0;
 diff --git a/plugin/src/stats.cpp b/plugin/src/stats.cpp
-index 13caedd..bd5eca4 100644
+index 13caedd..4638677 100644
 --- a/plugin/src/stats.cpp
 +++ b/plugin/src/stats.cpp
 @@ -33,6 +33,21 @@
@@ -296,21 +368,21 @@ index 13caedd..bd5eca4 100644
 +	std::vector<Web::Block> CaptainPowerStatus()
 +	{
 +		auto* ship = CaptainAboard();
-+		if (!ship) return {Web::Paragraph("Board your home ship in space on runtime 1.16.244."), Web::Link("Back to engineering", "power")};
++		if (!ship) return {Web::Paragraph("Board your home ship in space on runtime 1.16.244.")};
 +		CaptainRecord record(ship);
 +		const auto parts = CaptainParts(record);
 +		const int reserve = CaptainReserve(record);
-+		std::vector<Web::Block> out{Web::Heading("Reactor / power routing"), Web::Pair("Reactor rating", Num(Value(ship, kAvMaxPower))), Web::Pair("Free power", reserve < 0 ? "Unavailable" : std::to_string(reserve))};
++		std::vector<Web::Block> out{Web::Pair("Reactor", Num(Value(ship, kAvMaxPower)) + " total  /  " + (reserve < 0 ? "?" : std::to_string(reserve)) + " free")};
 +		for (const auto& p : parts) {
-+			const float fraction = p.capacity > 0 ? std::clamp(float(p.power)/float(p.capacity),0.0f,1.0f) : 0.0f;
-+			out.push_back(Web::Pair(p.name, std::to_string(p.power) + " / " + std::to_string(p.capacity), fraction));
-+			const auto prefix = "@cc:power-set:" + std::to_string(FormID(ship)) + ":" + p.name + ":" + std::to_string(p.power) + ":";
-+			if (p.power > 0) out.push_back(Web::Link(p.name + "  -1", prefix + "-1"));
-+			if (reserve > 0 && p.power < p.capacity) out.push_back(Web::Link(p.name + "  +1", prefix + "1"));
++			Web::Block row;
++			row.kind = Web::Kind::kPower;
++			row.text = {p.name, p.name};
++			row.target = "@cc:power-set:" + std::to_string(FormID(ship)) + ":" + p.name + ":" + std::to_string(p.power) + ":";
++			row.series = {float(p.power), float(p.capacity), p.power > 0 ? 1.0f : 0.0f, reserve > 0 && p.power < p.capacity ? 1.0f : 0.0f};
++			out.push_back(std::move(row));
 +		}
-+		out.push_back(Web::Note("Release one unit before adding if the reserve is empty. Nominal component limits; damage or crew bonuses may affect usable power. Weapon order follows native component indexing."));
-+		out.push_back(Web::Link("Refresh power", "@cc:power-read"));
-+		out.push_back(Web::Link("Back to engineering", "power"));
++		if (parts.empty()) out.push_back(Web::Note("Power data unavailable."));
++		out.push_back(Web::Note("Release power before adding if reserve is empty. Nominal component limits."));
 +		return out;
 +	}
 +	std::vector<Web::Block> CaptainAdjustPower(const std::string& id)
@@ -341,7 +413,7 @@ index 13caedd..bd5eca4 100644
 +			}
 +		}
 +		auto out = CaptainPowerStatus();
-+		out.insert(out.begin(), Web::Note(message));
++		out.push_back(Web::Note(message));
 +		return out;
 +	}
 +	// Use the same native functions as Starmap Cruise's ShipboardCruiseBridge.
@@ -502,7 +574,7 @@ index 419b596..76d3db0 100644
  	// player level (0 if the player is not ready); used for the level-up message
  	int PlayerLevel();
 diff --git a/plugin/src/ui.cpp b/plugin/src/ui.cpp
-index f845d6b..2ee440e 100644
+index f845d6b..05701fc 100644
 --- a/plugin/src/ui.cpp
 +++ b/plugin/src/ui.cpp
 @@ -409,6 +409,7 @@ namespace
@@ -531,15 +603,26 @@ index f845d6b..2ee440e 100644
  		case kAppSettings: return kSettingsPage;
  		case kAppCharge: return kChargePage;
  		default: return kPlaceholderPage;
-@@ -690,6 +693,7 @@ namespace
+@@ -688,8 +691,10 @@ namespace
+ 		std::string title;      // live pages: the label of the link that opened them
+ 		int         sel = -1;   // selected link (index in g_webLinks), -1 none
  		int         scroll = 0; // content pixels scrolled
++		std::string powerFocus;  // restore selected component after a refreshed snapshot
  	};
  	WebLoc                                         g_webCur;
 +	std::string g_captainCommand;  // explicit click, consumed once on the game thread
  	std::vector<WebLoc>                            g_webBack;      // history
  	int                                            g_webBookmark = 0;
  	int                                            g_signal = -1;  // bars 0..4; -1 = not known yet (shown as full)
-@@ -2436,6 +2440,12 @@ namespace
+@@ -705,6 +710,7 @@ namespace
+ 		bool        slider = false;  // a number picker (Web::Kind::kSlider): Left / Right change it
+ 		int         lo = 0, hi = 0;  // its range
+ 		int         value = 0;       // the number it shows
++		bool        powerRow = false, canDecrease = false, canIncrease = false;
+ 	};
+ 	std::vector<WebLinkPos> g_webLinks;
+ 	int                     g_webContentH = 0, g_webViewH = 1;
+@@ -2436,6 +2442,12 @@ namespace
  		return it == pages.end() ? nullptr : &it->second;
  	}
  
@@ -552,7 +635,7 @@ index f845d6b..2ee440e 100644
  	// link target -> location: "page", "site:page", "site:" (home), "@live[:arg]" (same site)
  	bool WebResolve(const WebLoc& a_from, const std::string& a_target, WebLoc& a_to)
  	{
-@@ -2853,7 +2863,7 @@ namespace
+@@ -2853,7 +2865,7 @@ namespace
  		const auto& sites = Web::Sites();
  		if (a_loc.site < 0 || a_loc.site >= int(sites.size()) || Web::Ads().empty()) return false;
  		const auto& id = sites[std::size_t(a_loc.site)].id;
@@ -561,21 +644,22 @@ index f845d6b..2ee440e 100644
  		for (const char* p : { "@pay:", "@buy:", "@sellitem:", "@list:", "@unlist:", "@paybounty:", "@accept:", "@refresh:" }) {
  			if (a_loc.page.rfind(p, 0) == 0) return false;
  		}
-@@ -3008,10 +3018,11 @@ namespace
+@@ -3008,10 +3020,12 @@ namespace
  		auto&       cur = g_webCur;
  		const auto& site = Web::Sites()[std::size_t(cur.site)];
  		const auto  key = WebKey(cur);
 -		const bool  fav = WebIsFav(key);
 +		const bool local = CaptainLocal(cur);
 +		const bool  fav = !local && WebIsFav(key);
++		const bool  powerPage = local && cur.page == "@cc:power-read";
  		// the selection from the last layout of this page: a slider takes Left / Right
  		const bool  onSlider = g_webDrawnKey == key && cur.sel >= 0 && cur.sel < int(g_webLinks.size()) && g_webLinks[std::size_t(cur.sel)].slider;
 -		const int   bottom = onSlider ? Prompts(c, { { "←→", Tr("调整数量") }, { "Enter", Tr("确认") }, { Tr("退格"), Tr("返回") } }) :
-+		const int   bottom = local && !onSlider ? Prompts(c, { { "Enter", Tr("打开") }, { Tr("退格"), Tr("返回") } }) : onSlider ? Prompts(c, { { "←→", Tr("调整数量") }, { "Enter", Tr("确认") }, { Tr("退格"), Tr("返回") } }) :
++		const int   bottom = powerPage ? Prompts(c, { { "↑↓", "Select" }, { "←→", "- / +" }, { "Enter", "Refresh" }, { Tr("退格"), Tr("返回") } }) : local && !onSlider ? Prompts(c, { { "Enter", Tr("打开") }, { Tr("退格"), Tr("返回") } }) : onSlider ? Prompts(c, { { "←→", Tr("调整数量") }, { "Enter", Tr("确认") }, { Tr("退格"), Tr("返回") } }) :
  		                                Prompts(c, { { "→", fav ? Tr("取消收藏") : Tr("收藏") }, { "Enter", Tr("打开") }, { Tr("退格"), Tr("返回") } });
  		const float tf = std::max(18.0f, H * 0.062f);
  		int         y = Header(c, a_y, Fit(WebTitle(cur), tf, c.w - 2 * pad - int(tf * 1.2f)).c_str());
-@@ -3022,18 +3033,18 @@ namespace
+@@ -3022,18 +3036,18 @@ namespace
  				if (ch == ':') ch = '/';
  			}
  		}
@@ -597,7 +681,7 @@ index f845d6b..2ee440e 100644
  			if (HasIcon(0xE871)) Icon(c, c.w / 2, top + int(H * 0.12f), 0xE871, H * 0.08f, kDim);
  			TextCentered(c, c.w / 2, top + int(H * 0.2f), Tr("无法连接到星网"), std::max(16.0f, H * 0.05f), kText);
  			int ly = top + int(H * 0.28f);
-@@ -3048,10 +3059,10 @@ namespace
+@@ -3048,10 +3062,10 @@ namespace
  		auto addLive = [&](const std::string& a_id) {
  			const auto it = g_webLive.find(a_id);
  			if (it == g_webLive.end()) {
@@ -610,7 +694,127 @@ index f845d6b..2ee440e 100644
  			blocks.insert(blocks.end(), it->second.begin(), it->second.end());
  		};
  		if (!cur.page.empty() && cur.page[0] == '@') {
-@@ -3709,11 +3720,24 @@ namespace Ui
+@@ -3102,6 +3116,20 @@ namespace
+ 				it.h = int(f * 1.5f) + int(f * 1.3f) * int(it.sub.size()) + (b.fraction >= 0 ? barH + int(f * 0.4f) : 0) + int(f * 0.35f);
+ 				break;
+ 			}
++			case Web::Kind::kPower: {
++				if (!powerPage || b.series.size() < 4) break;
++				it.link = int(g_webLinks.size());
++				it.a = text;
++				it.b = std::to_string(int(b.series[0])) + "/" + std::to_string(int(b.series[1]));
++				const int rowH = int(f * 1.65f);
++				WebLinkPos lp{cy, rowH, b.target, text};
++				lp.powerRow = true;
++				lp.canDecrease = b.series[2] > 0.0f;
++				lp.canIncrease = b.series[3] > 0.0f;
++				g_webLinks.push_back(std::move(lp));
++				it.h = rowH + int(f * 0.20f);
++				break;
++			}
+ 			case Web::Kind::kLink:
+ 			case Web::Kind::kAd: {
+ 				it.link = int(g_webLinks.size());
+@@ -3157,6 +3185,21 @@ namespace
+ 		const int maxScroll = std::max(0, cy - g_webViewH);
+ 		cur.scroll = std::clamp(cur.scroll, 0, maxScroll);
+ 		if (cur.sel >= int(g_webLinks.size())) cur.sel = -1;
++		if (powerPage && !g_webLinks.empty()) {
++			const bool restore = !cur.powerFocus.empty();
++			if (restore) {
++				const auto found = std::find_if(g_webLinks.begin(), g_webLinks.end(), [&](const auto& l) { return l.powerRow && l.label == cur.powerFocus; });
++				cur.sel = found == g_webLinks.end() ? -1 : int(found - g_webLinks.begin());
++				cur.powerFocus.clear();
++				g_sel.page = -1;
++			}
++			if (cur.sel < 0 && cur.scroll == 0) cur.sel = 0;
++			if (restore && cur.sel >= 0) {
++				const auto& l = g_webLinks[std::size_t(cur.sel)];
++				if (l.y < cur.scroll) cur.scroll = l.y;
++				if (l.y + l.h > cur.scroll + g_webViewH) cur.scroll = std::min(maxScroll, l.y + l.h - g_webViewH);
++			}
++		}
+ 		// selection box over the selected link
+ 		FRect box{ -1, -1, 0, 0 };
+ 		if (cur.sel >= 0) {
+@@ -3170,7 +3213,7 @@ namespace
+ 		const int saveY0 = c.clipY0, saveY1 = c.clipY1;
+ 		c.clipY0 = top;
+ 		c.clipY1 = limit;
+-		if (cur.sel >= 0) {
++		if (cur.sel >= 0 && !powerPage) {
+ 			Rect(c, int(std::lround(box.x)), int(std::lround(box.y)), int(std::lround(box.w)), int(std::lround(box.h)), kSelBg);
+ 		}
+ 		for (std::size_t i = 0; i < items.size(); ++i) {
+@@ -3223,6 +3266,50 @@ namespace
+ 				Rect(c, pad, iy + it.h - int(f * 0.2f), c.w - 2 * pad, 1, kLine, 0.5f);
+ 				break;
+ 			}
++			case Web::Kind::kPower: {
++				if (it.link < 0 || b.series.size() < 4) break;
++				const auto& l = g_webLinks[std::size_t(it.link)];
++				const bool on = cur.sel == it.link;
++				const Rgb fg = on ? kSelText : kText;
++				const Rgb muted = on ? Rgb{105,115,125} : kDim;
++				const Rgb filled = on ? Rgb{23,103,145} : Rgb{114,199,230};
++				if (!on) Rect(c, pad, iy, c.w - 2*pad, l.h, kPanel, 0.8f);
++				else {
++					Rect(c, pad, iy, c.w - 2*pad, l.h, kSelBg);
++					Rect(c, pad, iy, 4, l.h, filled);
++				}
++				const int x = pad + inner, right = c.w - pad - inner;
++				const float pf = f * 0.90f;
++				const int ty = iy + (l.h - int(pf*1.25f))/2;
++				const int buttonW = std::max(12, int(f*1.10f));
++				const int buttonH = std::max(12, int(f*1.15f));
++				const int buttonY = iy + (l.h-buttonH)/2;
++				const int minusX = x + int(avail*0.17f), plusX = right-buttonW;
++				const int valueRight = plusX-int(f*0.4f);
++				const int valueW = std::max(TextWidth("100/100",pf), TextWidth(it.b.c_str(),pf));
++				const int barX = minusX+buttonW+int(f*0.35f), barRight = valueRight-valueW-int(f*0.4f);
++				Text(c, x, ty, Fit(it.a,pf,minusX-x-4).c_str(), pf, fg);
++				auto button = [&](int bx, const char* text, bool enabled) {
++					Frame(c,bx,buttonY,buttonW,buttonH,1,enabled ? filled : muted);
++					TextCentered(c,bx+buttonW/2,ty,text,pf,enabled ? fg : muted);
++				};
++				button(minusX,"-",l.canDecrease);
++				button(plusX,"+",l.canIncrease);
++				Text(c, valueRight-TextWidth(it.b.c_str(),pf),ty,it.b.c_str(),pf,fg);
++				const int cap = std::max(0,int(b.series[1])), power = std::max(0,int(b.series[0]));
++				const int bw = barRight-barX, bh = std::max(4,int(f*0.65f)), by = iy+(l.h-bh)/2;
++				if (bw > 2 && cap > 0) {
++					const int segments = std::min({cap,20,std::max(1,bw/4)});
++					const float fraction = std::clamp(float(power)/float(cap),0.0f,1.0f);
++					for (int j=0;j<segments;++j) {
++						const int left = barX+bw*j/segments, sw = std::max(1,barX+bw*(j+1)/segments-left-2);
++						Rect(c,left,by,sw,bh,on ? Rgb{185,196,204} : kLine);
++						const int full = int(sw*std::clamp(fraction*segments-j,0.0f,1.0f)+0.5f);
++						if (full>0) Rect(c,left,by,full,bh,filled);
++					}
++				} else if (bw>0) Rect(c,barX,by,bw,bh,muted,0.4f);
++				break;
++			}
+ 			case Web::Kind::kLink:
+ 			case Web::Kind::kAd: {
+ 				const auto& l = g_webLinks[std::size_t(it.link)];
+@@ -3650,11 +3737,11 @@ namespace Ui
+ 			st.openedApp = kAppCharge;
+ 			st.chargeStep = 0;
+ 		}
+-		if (a_key == Key::kBackHold) {  // back to the open app's first page: open it again from the home screen
+-			if (st.page == kHome || st.page == kChargePage) return Action::kNone;
+-			const bool deepWeb = st.page == kWebPage && (g_webCur.site >= 0 || g_kbd.open || g_webPopup >= 0);
+-			if (st.page == PageFor(st.openedApp) && !deepWeb) return Action::kNone;
+-			st.homeSel = st.openedApp;
++		if (a_key == Key::kBackHold) {  // long Back always opens Captain Command, from any normal app
++			if (g_battery <= 0 || (st.page == kChargePage && st.chargeStep == 1)) return Action::kNone;
++			const int site = Web::Find("captainnav");
++			if (site < 0) return Action::kNone;
++			st.homeSel = kAppCaptain;
+ 			st.page = kHome;
+ 			a_key = Key::kEnter;
+ 		}
+@@ -3709,11 +3796,27 @@ namespace Ui
  				}
  				if (st.page == kWebPage) {
  					g_webCur = {};
@@ -626,6 +830,9 @@ index f845d6b..2ee440e 100644
 +							g_webCur.site = site;
 +							g_webCur.page = Web::Sites()[std::size_t(site)].home;
 +							g_webCur.sel = -1;
++							g_webDrawnKey.clear();
++							g_webLinks.clear();
++							g_sel.page = -1;
 +							Log("captain: home app opened");
 +						} else {
 +							st.page = kPlaceholderPage;
@@ -635,7 +842,7 @@ index f845d6b..2ee440e 100644
  				}
  				break;
  			default: return Action::kNone;
-@@ -4066,6 +4090,7 @@ namespace Ui
+@@ -4066,10 +4169,16 @@ namespace Ui
  			auto&       w = g_webCur;
  			const auto& sites = Web::Sites();
  			auto        go = [&](WebLoc a_to) {
@@ -643,17 +850,50 @@ index f845d6b..2ee440e 100644
  				g_webBack.push_back(w);
  				if (g_webBack.size() > 40) g_webBack.erase(g_webBack.begin());
  				w = std::move(a_to);
-@@ -4324,7 +4349,9 @@ namespace Ui
+ 				if (Online()) g_webVisited.insert(WebKey(w));
++				if (CaptainLocal(w) && w.page == "@cc:power-read") {
++					g_webLive.erase(w.page); // never use a stale power snapshot on entry
++					g_webDrawnKey.clear();
++					g_webLinks.clear();
++				}
+ 				g_sel.page = -1;
+ 				webMove = 1;
+ 				// recent pages (newest first, one entry per page)
+@@ -4312,6 +4421,11 @@ namespace Ui
+ 				break;
+ 			}
+ 			case Key::kEnter: {
++				if (st.openedApp == kAppCaptain && CaptainLocal(w) && w.page == "@cc:power-read") {
++					if (!g_captainCommand.empty()) return Action::kNone;
++					g_captainCommand = "@cc:power-refresh";
++					break;
++				}
+ 				if (w.sel < 0 || w.sel >= nl) return Action::kNone;
+ 				const auto& link = g_webLinks[std::size_t(w.sel)];
+ 				if (keyboard(link.target)) {  // a search box: the on-screen keyboard
+@@ -4324,11 +4438,21 @@ namespace Ui
  					return Action::kNone;
  				}
  				if (!to.page.empty() && to.page[0] == '@') to.title = link.label;
-+				const bool captainClick = st.openedApp == kAppCaptain && CaptainLocal(w) && CaptainLocal(to) && (to.page == "@cc:jump-sol" || to.page == "@cc:jump-alpha" || to.page.rfind("@cc:power-set:",0)==0 || to.page.rfind("@cc:cruise-go:",0)==0);
++				const bool captainClick = st.openedApp == kAppCaptain && CaptainLocal(w) && CaptainLocal(to) && (to.page == "@cc:jump-sol" || to.page == "@cc:jump-alpha" || to.page.rfind("@cc:cruise-go:",0)==0);
  				go(std::move(to));
 +				if (captainClick) { g_captainCommand = w.page; g_webLive.erase(w.page); }
  				break;
  			}
  			case Key::kLeft:
-@@ -4343,7 +4370,7 @@ namespace Ui
+ 			case Key::kRight: {
++				if (st.openedApp == kAppCaptain && CaptainLocal(w) && w.page == "@cc:power-read") {
++					if (!g_captainCommand.empty() || w.sel < 0 || w.sel >= nl) return Action::kNone;
++					const auto& l = g_webLinks[std::size_t(w.sel)];
++					const bool plus = a_key == Key::kRight;
++					if (!l.powerRow || (plus ? !l.canIncrease : !l.canDecrease)) return Action::kNone;
++					g_captainCommand = l.target + (plus ? "1" : "-1");
++					break;
++				}
+ 				if (w.sel >= 0 && w.sel < nl && g_webLinks[std::size_t(w.sel)].slider) {  // a number picker
+ 					const auto& l = g_webLinks[std::size_t(w.sel)];
+ 					const auto  now = std::chrono::steady_clock::now();
+@@ -4343,7 +4467,7 @@ namespace Ui
  					if (g_webSliders.size() > 200) g_webSliders.erase(g_webSliders.begin());
  					break;
  				}
@@ -662,7 +902,7 @@ index f845d6b..2ee440e 100644
  				// Right: add to / remove from the favourites
  				const auto key = WebKey(w);
  				const auto it = std::find_if(g_webFavs.begin(), g_webFavs.end(), [&](const WebFav& a_f) { return WebKey(a_f.loc) == key; });
-@@ -4362,12 +4389,14 @@ namespace Ui
+@@ -4362,12 +4486,14 @@ namespace Ui
  				break;
  			}
  			case Key::kBack: {
@@ -677,15 +917,39 @@ index f845d6b..2ee440e 100644
  				}
  				g_sel.page = -1;
  				webMove = -1;
-@@ -4445,6 +4474,7 @@ namespace Ui
+@@ -4445,6 +4571,31 @@ namespace Ui
  		g_state.page = g_battery <= 0 ? kChargePage : kHome;
  		g_state.openedApp = g_battery <= 0 ? int(kAppCharge) : g_state.openedApp;
  		g_state.chargeStep = 0;
 +		g_captainCommand.clear();
++		// Captain Command is the default landing page. Preserve empty-battery
++		// handling and fall back to the original app grid if the site is missing.
++		if (g_battery > 0) {
++			const int site = Web::Find("captainnav");
++			if (site >= 0) {
++				g_state.page = kWebPage;
++				g_state.openedApp = kAppCaptain;
++				g_state.homeSel = kAppCaptain;
++				g_webCur = {};
++				g_webCur.site = site;
++				g_webCur.page = Web::Sites()[std::size_t(site)].home;
++				g_webBack.clear();
++				g_kbd = {};
++				g_webPopup = -1;
++				g_webBookmark = 0;
++				g_webStartCol = 0;
++				g_webDrawnKey.clear();
++				g_webLinks.clear();
++				g_sel.page = -1;
++				Log("captain: default landing page opened");
++			} else {
++				Log("captain: default landing page unavailable; showing app grid");
++			}
++		}
  		g_camOpen = false;
  		g_signal = -1;  // measured again by the game thread (the player may have moved since)
  		g_anim.kind = Anim::kNone;
-@@ -4625,7 +4655,20 @@ namespace Ui
+@@ -4625,12 +4776,43 @@ namespace Ui
  	std::vector<std::string> WantsWeb()
  	{
  		std::lock_guard lk(g_lock);
@@ -693,28 +957,61 @@ index f845d6b..2ee440e 100644
 +		return g_state.page == kWebPage && (Online() || CaptainLocal(g_webCur)) ? WebLiveIds(g_webCur) : std::vector<std::string>{};
 +	}
 +
++	static bool CaptainPowerCommandId(const std::string& id)
++	{
++		return id == "@cc:power-refresh" || id.rfind("@cc:power-set:",0) == 0;
++	}
++	std::string PendingCaptainPowerCommand()
++	{
++		std::lock_guard lk(g_lock);
++		return g_state.page == kWebPage && g_state.openedApp == kAppCaptain && CaptainLocal(g_webCur) && g_webCur.page == "@cc:power-read" && CaptainPowerCommandId(g_captainCommand) ? g_captainCommand : std::string{};
++	}
 +	bool HasCaptainCommand(const std::string& id)
 +	{
 +		std::lock_guard lk(g_lock);
-+		return g_state.page == kWebPage && g_state.openedApp == kAppCaptain && CaptainLocal(g_webCur) && g_webCur.page == id && g_captainCommand == id;
++		return g_state.page == kWebPage && g_state.openedApp == kAppCaptain && CaptainLocal(g_webCur) && g_webCur.page == id && (g_captainCommand == id || (id == "@cc:power-read" && CaptainPowerCommandId(g_captainCommand)));
 +	}
 +	bool TakeCaptainCommand(const std::string& id)
 +	{
 +		std::lock_guard lk(g_lock);
-+		if (g_state.page != kWebPage || g_state.openedApp != kAppCaptain || !CaptainLocal(g_webCur) || g_webCur.page != id || g_captainCommand != id) return false;
++		if (g_state.page != kWebPage || g_state.openedApp != kAppCaptain || !CaptainLocal(g_webCur) || g_captainCommand != id) return false;
++		if (g_webCur.page != id && !(g_webCur.page == "@cc:power-read" && CaptainPowerCommandId(id))) return false;
 +		g_captainCommand.clear();
 +		return true;
  	}
  
  	void SetWeb(const std::string& a_id, std::vector<Web::Block> a_blocks)
+ 	{
+ 		std::lock_guard lk(g_lock);
++		if (a_id == "@cc:power-read" && g_state.page == kWebPage && CaptainLocal(g_webCur) && g_webCur.page == a_id) {
++			if (g_webDrawnKey == WebKey(g_webCur) && g_webCur.sel >= 0 && g_webCur.sel < int(g_webLinks.size())) {
++				const auto& l = g_webLinks[std::size_t(g_webCur.sel)];
++				if (l.powerRow) g_webCur.powerFocus = l.label;
++			}
++			g_webDrawnKey.clear();
++			g_webLinks.clear();
++		}
+ 		g_webLive[a_id] = std::move(a_blocks);
+ 		const auto shown = WebLiveIds(g_webCur);
+ 		if (g_state.page == kWebPage && std::find(shown.begin(), shown.end(), a_id) != shown.end()) ++g_version;
 diff --git a/plugin/src/ui.h b/plugin/src/ui.h
-index 1d99b6f..db59b6d 100644
+index 1d99b6f..67c7372 100644
 --- a/plugin/src/ui.h
 +++ b/plugin/src/ui.h
-@@ -173,6 +173,8 @@ namespace Ui
+@@ -36,7 +36,7 @@ namespace Ui
+ 		kRight,
+ 		kEnter,
+ 		kBack,
+-		kBackHold  // Back held down: the open app's first page
++		kBackHold  // Back held down: Captain Command
+ 	};
+ 	enum class Action
+ 	{
+@@ -173,6 +173,9 @@ namespace Ui
  	// the live pages shown or included by the open browser page ("@news", "@story:0001ABCD", "@here", ...); empty if
  	// none or no signal; feed each with SetWeb
  	std::vector<std::string> WantsWeb();
++	std::string PendingCaptainPowerCommand();
 +	bool HasCaptainCommand(const std::string& id);
 +	bool TakeCaptainCommand(const std::string& id);
  	void        SetWeb(const std::string& a_id, std::vector<Web::Block> a_blocks);
@@ -732,3 +1029,15 @@ index 780b331..c3549d6 100644
  		a_site.title = a_j.contains("title") ? TextOf(a_j["title"]) : Web::Text{ a_site.id, {} };
  		if (a_j.contains("sub")) a_site.sub = TextOf(a_j["sub"]);
  		if (a_j.contains("home") && a_j["home"].is_string()) a_site.home = a_j["home"].get<std::string>();
+diff --git a/plugin/src/web.h b/plugin/src/web.h
+index 78f599e..c0dbf4c 100644
+--- a/plugin/src/web.h
++++ b/plugin/src/web.h
+@@ -31,6 +31,7 @@ namespace Web
+ 		kInclude,    // replaced by the live page named in target ("@news")
+ 		kChart,      // line chart of series (text = caption)
+ 		kAd,         // sponsored link (text, value = sub line, target), drawn with a tag; inserted by the browser
++		kPower,      // Captain engineering: selectable component row with segmented bar and +/-
+ 		kSlider,     // number picker: text = label, value = line under it, target = link; "{n}" / "{total}" in both are
+ 		             // the picked number and number x unit; series = { min, max, start, unit }. Left / Right change it
+ 	};
