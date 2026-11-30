@@ -1,6 +1,8 @@
+diff --git a/plugin/src/lang.cpp b/plugin/src/lang.cpp
+index 991f3d4..064faa9 100644
 --- a/plugin/src/lang.cpp
 +++ b/plugin/src/lang.cpp
-@@ -416,6 +416,7 @@
+@@ -416,6 +416,7 @@ namespace
  			{ "姿势已保存", "Pose saved" },
  			// SolNet browser
  			{ "星网", "SolNet" },
@@ -8,9 +10,11 @@
  			{ "无服务", "No service" },
  			{ "飞船中继", "Ship relay" },
  			{ "城市网络", "City network" },
+diff --git a/plugin/src/main.cpp b/plugin/src/main.cpp
+index 376e2bd..d72c29e 100644
 --- a/plugin/src/main.cpp
 +++ b/plugin/src/main.cpp
-@@ -747,6 +747,21 @@
+@@ -747,6 +747,21 @@ namespace
  	// SolNet live pages: "@news", "@story:<quest form ID hex>", "@here", "@ship", "@me"
  	std::vector<Web::Block> LivePage(const std::string& a_id)
  	{
@@ -32,7 +36,7 @@
  		if (a_id == "@ssnn") return Stats::News({});
  		if (a_id.rfind("@ssnnlist:", 0) == 0) return Stats::News(a_id.substr(10));
  		if (a_id.rfind("@ssnn:", 0) == 0) return Stats::NewsStory(std::uint32_t(std::strtoul(a_id.c_str() + 6, nullptr, 16)));
-@@ -1130,7 +1145,7 @@
+@@ -1130,7 +1145,7 @@ namespace
  				                  id.rfind("@missions:", 0) == 0 || id.rfind("@mission:", 0) == 0 || id.rfind("@friend:", 0) == 0 ||
  				                  id == "@forum" || id.rfind("@board:", 0) == 0 || id.rfind("@thread:", 0) == 0 || id.rfind("@mail", 0) == 0 ||
  				                  id.rfind("@search:", 0) == 0 || id == "@trending" || id == "@bounty" || id == "@homes";
@@ -41,15 +45,14 @@
  				                  id.rfind("@list:", 0) == 0 || id.rfind("@unlist:", 0) == 0 || id.rfind("@paybounty:", 0) == 0;
  				// pages that hand out pay tokens keep them for a while
  				const bool order = id.rfind("@buy:", 0) == 0 || id.rfind("@sellitem:", 0) == 0 || id == "@bounty" || id == "@sell" || id.rfind("@sell:", 0) == 0;
+diff --git a/plugin/src/stats.cpp b/plugin/src/stats.cpp
+index 13caedd..2b46dc5 100644
 --- a/plugin/src/stats.cpp
 +++ b/plugin/src/stats.cpp
-@@ -750,6 +750,80 @@
- 		for (const auto& r : a_rows) {
- 			out.push_back(r.header ? Web::Heading(r.label) : Web::Pair(r.label, r.value, r.fraction));
- 		}
-+		return out;
-+	}
-+
+@@ -753,6 +753,56 @@ namespace Stats
+ 		return out;
+ 	}
+ 
 +	// Captain app: only commands explicitly selected by the player. Never poll a power setter.
 +	void* CaptainAboard()
 +	{
@@ -91,42 +94,23 @@
 +
 +	std::vector<Web::Block> CaptainCruiseList()
 +	{
-+		REX::INFO("captain: local destination read begin");
-+		auto* ship = CaptainAboard();
-+		if (!ship) return {Web::Paragraph("Refused: not aboard your home ship in space.")};
-+		const auto id = reinterpret_cast<RE::TESForm*>(ship)->GetFormID();
-+		REX::INFO("captain: resolving current system for ship {:08X}", id);
-+		const auto star = RE::BSGalaxy::GetSystemFormID(id);
-+		if (!star || !*star) return {Web::Paragraph("Current star system could not be resolved.")};
-+		REX::INFO("captain: resolved star {:08X}; resolving numeric system", *star);
-+		const auto numeric = RE::BSGalaxy::GetNumericSystemID(*star);
-+		if (!numeric) return {Web::Paragraph("Current system index unavailable.")};
-+		std::vector<Web::Block> out{Web::Heading("Current-system planets and moons"), Web::Note("Read-only destination discovery test; no cruise command is sent.")};
-+		std::vector<std::uint32_t> seen;
-+		REX::INFO("captain: starting bounded body enumeration, numeric system {}", *numeric);
-+		// Bounded ordinal enumeration through the CommonLibSF API used by Starmap Cruise.
-+		for (std::uint32_t ordinal = 1; ordinal <= 128; ++ordinal) {
-+			const auto body = RE::BSGalaxy::GetBodyFormID(*numeric, ordinal);
-+			if (!body || !*body || std::find(seen.begin(), seen.end(), *body) != seen.end()) continue;
-+			const auto* form = RE::TESForm::LookupByID(*body);
-+			if (!form || form->GetFormType() != RE::FormType::kPNDT || form->IsDeleted()) continue;
-+			const auto check = RE::BSGalaxy::GetSystemFormID(*body);
-+			if (!check || *check != *star) continue;
-+			seen.push_back(*body);
-+			auto name = Name(form);
-+			if (name.empty()) name = "Unnamed body";
-+			char label[16]; std::snprintf(label, sizeof(label), "%08X", *body);
-+			out.push_back(Web::Pair(name, label));
-+		}
-+		REX::INFO("captain: local destination read returned {} bodies", seen.size());
-+		if (seen.empty()) out.push_back(Web::Paragraph("No planets or moons resolved by this test."));
-+		out.push_back(Web::Link("Back to cruise", "cruise"));
- 		return out;
- 	}
++		// This phone library does not expose the galaxy APIs used by Starmap Cruise.
++		// Keep the app navigable without invoking unverified native functions.
++		REX::INFO("captain: local destination discovery unavailable in compatibility build");
++		return {Web::Heading("Current-system planets and moons"),
++		        Web::Paragraph("Live destination discovery is temporarily unavailable in this build."),
++		        Web::Note("Use the existing Starmap Cruise interface for local travel."),
++		        Web::Link("Back to cruise", "cruise")};
++	}
++
+ 	void HudNotify(const std::string& a_utf8) { RunNative(kNotification, a_utf8); }
  
+ 	void Console(const std::string& a_line)
+diff --git a/plugin/src/stats.h b/plugin/src/stats.h
+index 419b596..8f0db44 100644
 --- a/plugin/src/stats.h
 +++ b/plugin/src/stats.h
-@@ -18,6 +18,8 @@
+@@ -18,6 +18,8 @@ namespace Stats
  	std::vector<Ui::InfoRow> Character();
  	std::vector<Ui::InfoRow> Ship();
  	std::vector<Ui::InfoRow> Location();
@@ -135,9 +119,11 @@
  
  	// player level (0 if the player is not ready); used for the level-up message
  	int PlayerLevel();
+diff --git a/plugin/src/ui.cpp b/plugin/src/ui.cpp
+index f845d6b..c49a9bb 100644
 --- a/plugin/src/ui.cpp
 +++ b/plugin/src/ui.cpp
-@@ -409,6 +409,7 @@
+@@ -409,6 +409,7 @@ namespace
  		{ "星网", "网", 0xE909, 0.30f },    // World: radio and data
  		{ "设置", "设", 0xE713, 0.05f },    // Settings
  		{ "充电", "电", 0xE945, 0.05f },    // LightningBolt
@@ -145,7 +131,7 @@
  	};
  	// a new app without a drain fails to build
  	constexpr bool EveryAppDrains()
-@@ -434,6 +435,7 @@
+@@ -434,6 +435,7 @@ namespace
  		kAppWeb,
  		kAppSettings,
  		kAppCharge,
@@ -153,7 +139,7 @@
  	};
  
  	struct State
-@@ -520,7 +522,8 @@
+@@ -520,7 +522,8 @@ namespace
  		case kAppCamera: return kCameraPage;
  		case kAppGallery: return kGalleryPage;
  		case kAppMusic: return kMusicListPage;
@@ -163,7 +149,7 @@
  		case kAppSettings: return kSettingsPage;
  		case kAppCharge: return kChargePage;
  		default: return kPlaceholderPage;
-@@ -690,6 +693,7 @@
+@@ -690,6 +693,7 @@ namespace
  		int         scroll = 0; // content pixels scrolled
  	};
  	WebLoc                                         g_webCur;
@@ -171,7 +157,7 @@
  	std::vector<WebLoc>                            g_webBack;      // history
  	int                                            g_webBookmark = 0;
  	int                                            g_signal = -1;  // bars 0..4; -1 = not known yet (shown as full)
-@@ -2436,6 +2440,12 @@
+@@ -2436,6 +2440,12 @@ namespace
  		return it == pages.end() ? nullptr : &it->second;
  	}
  
@@ -184,7 +170,7 @@
  	// link target -> location: "page", "site:page", "site:" (home), "@live[:arg]" (same site)
  	bool WebResolve(const WebLoc& a_from, const std::string& a_target, WebLoc& a_to)
  	{
-@@ -2853,7 +2863,7 @@
+@@ -2853,7 +2863,7 @@ namespace
  		const auto& sites = Web::Sites();
  		if (a_loc.site < 0 || a_loc.site >= int(sites.size()) || Web::Ads().empty()) return false;
  		const auto& id = sites[std::size_t(a_loc.site)].id;
@@ -193,7 +179,7 @@
  		for (const char* p : { "@pay:", "@buy:", "@sellitem:", "@list:", "@unlist:", "@paybounty:", "@accept:", "@refresh:" }) {
  			if (a_loc.page.rfind(p, 0) == 0) return false;
  		}
-@@ -3008,10 +3018,11 @@
+@@ -3008,10 +3018,11 @@ namespace
  		auto&       cur = g_webCur;
  		const auto& site = Web::Sites()[std::size_t(cur.site)];
  		const auto  key = WebKey(cur);
@@ -207,7 +193,7 @@
  		                                Prompts(c, { { "→", fav ? Tr("取消收藏") : Tr("收藏") }, { "Enter", Tr("打开") }, { Tr("退格"), Tr("返回") } });
  		const float tf = std::max(18.0f, H * 0.062f);
  		int         y = Header(c, a_y, Fit(WebTitle(cur), tf, c.w - 2 * pad - int(tf * 1.2f)).c_str());
-@@ -3022,18 +3033,18 @@
+@@ -3022,18 +3033,18 @@ namespace
  				if (ch == ':') ch = '/';
  			}
  		}
@@ -229,7 +215,7 @@
  			if (HasIcon(0xE871)) Icon(c, c.w / 2, top + int(H * 0.12f), 0xE871, H * 0.08f, kDim);
  			TextCentered(c, c.w / 2, top + int(H * 0.2f), Tr("无法连接到星网"), std::max(16.0f, H * 0.05f), kText);
  			int ly = top + int(H * 0.28f);
-@@ -3048,10 +3059,10 @@
+@@ -3048,10 +3059,10 @@ namespace
  		auto addLive = [&](const std::string& a_id) {
  			const auto it = g_webLive.find(a_id);
  			if (it == g_webLive.end()) {
@@ -242,7 +228,7 @@
  			blocks.insert(blocks.end(), it->second.begin(), it->second.end());
  		};
  		if (!cur.page.empty() && cur.page[0] == '@') {
-@@ -3709,11 +3720,24 @@
+@@ -3709,11 +3720,24 @@ namespace Ui
  				}
  				if (st.page == kWebPage) {
  					g_webCur = {};
@@ -267,7 +253,7 @@
  				}
  				break;
  			default: return Action::kNone;
-@@ -4066,6 +4090,7 @@
+@@ -4066,6 +4090,7 @@ namespace Ui
  			auto&       w = g_webCur;
  			const auto& sites = Web::Sites();
  			auto        go = [&](WebLoc a_to) {
@@ -275,7 +261,7 @@
  				g_webBack.push_back(w);
  				if (g_webBack.size() > 40) g_webBack.erase(g_webBack.begin());
  				w = std::move(a_to);
-@@ -4324,7 +4349,9 @@
+@@ -4324,7 +4349,9 @@ namespace Ui
  					return Action::kNone;
  				}
  				if (!to.page.empty() && to.page[0] == '@') to.title = link.label;
@@ -285,7 +271,7 @@
  				break;
  			}
  			case Key::kLeft:
-@@ -4343,7 +4370,7 @@
+@@ -4343,7 +4370,7 @@ namespace Ui
  					if (g_webSliders.size() > 200) g_webSliders.erase(g_webSliders.begin());
  					break;
  				}
@@ -294,7 +280,7 @@
  				// Right: add to / remove from the favourites
  				const auto key = WebKey(w);
  				const auto it = std::find_if(g_webFavs.begin(), g_webFavs.end(), [&](const WebFav& a_f) { return WebKey(a_f.loc) == key; });
-@@ -4362,12 +4389,14 @@
+@@ -4362,12 +4389,14 @@ namespace Ui
  				break;
  			}
  			case Key::kBack: {
@@ -309,7 +295,7 @@
  				}
  				g_sel.page = -1;
  				webMove = -1;
-@@ -4445,6 +4474,7 @@
+@@ -4445,6 +4474,7 @@ namespace Ui
  		g_state.page = g_battery <= 0 ? kChargePage : kHome;
  		g_state.openedApp = g_battery <= 0 ? int(kAppCharge) : g_state.openedApp;
  		g_state.chargeStep = 0;
@@ -317,7 +303,7 @@
  		g_camOpen = false;
  		g_signal = -1;  // measured again by the game thread (the player may have moved since)
  		g_anim.kind = Anim::kNone;
-@@ -4625,7 +4655,15 @@
+@@ -4625,7 +4655,15 @@ namespace Ui
  	std::vector<std::string> WantsWeb()
  	{
  		std::lock_guard lk(g_lock);
@@ -334,9 +320,11 @@
  	}
  
  	void SetWeb(const std::string& a_id, std::vector<Web::Block> a_blocks)
+diff --git a/plugin/src/ui.h b/plugin/src/ui.h
+index 1d99b6f..89b648e 100644
 --- a/plugin/src/ui.h
 +++ b/plugin/src/ui.h
-@@ -173,6 +173,7 @@
+@@ -173,6 +173,7 @@ namespace Ui
  	// the live pages shown or included by the open browser page ("@news", "@story:0001ABCD", "@here", ...); empty if
  	// none or no signal; feed each with SetWeb
  	std::vector<std::string> WantsWeb();
@@ -344,9 +332,11 @@
  	void        SetWeb(const std::string& a_id, std::vector<Web::Block> a_blocks);
  	void        SetWebVars(std::map<std::string, std::string> a_vars);  // {name}, {credits}, ...
  
+diff --git a/plugin/src/web.cpp b/plugin/src/web.cpp
+index 780b331..c3549d6 100644
 --- a/plugin/src/web.cpp
 +++ b/plugin/src/web.cpp
-@@ -108,6 +108,7 @@
+@@ -108,6 +108,7 @@ namespace
  			a_error = "bad id";
  			return false;
  		}
