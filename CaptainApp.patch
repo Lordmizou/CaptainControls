@@ -80,10 +80,10 @@ index 376e2bd..671a727 100644
  				// pages that hand out pay tokens keep them for a while
  				const bool order = id.rfind("@buy:", 0) == 0 || id.rfind("@sellitem:", 0) == 0 || id == "@bounty" || id == "@sell" || id.rfind("@sell:", 0) == 0;
 diff --git a/plugin/src/stats.cpp b/plugin/src/stats.cpp
-index 13caedd..c4ba193 100644
+index 13caedd..44bc0f6 100644
 --- a/plugin/src/stats.cpp
 +++ b/plugin/src/stats.cpp
-@@ -33,6 +33,14 @@
+@@ -33,6 +33,21 @@
  #include <fstream>
  #include <map>
  
@@ -94,11 +94,18 @@ index 13caedd..c4ba193 100644
 +#define WIN32_LEAN_AND_MEAN
 +#endif
 +#include <windows.h>
++// WinSDK macros collide with the stock CommonLibSF REX identifiers below.
++#ifdef PAGE_READWRITE
++#undef PAGE_READWRITE
++#endif
++#ifdef ERROR
++#undef ERROR
++#endif
 +
  namespace
  {
  	constexpr REL::ID kGetValue{ 118329 };
-@@ -753,6 +761,231 @@ namespace Stats
+@@ -753,6 +768,231 @@ namespace Stats
  		return out;
  	}
  
