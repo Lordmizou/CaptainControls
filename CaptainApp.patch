@@ -1,0 +1,356 @@
+--- a/plugin/src/lang.cpp
++++ b/plugin/src/lang.cpp
+@@ -416,6 +416,7 @@
+ 			{ "姿势已保存", "Pose saved" },
+ 			// SolNet browser
+ 			{ "星网", "SolNet" },
++			{ "舰长", "Captain" },
+ 			{ "无服务", "No service" },
+ 			{ "飞船中继", "Ship relay" },
+ 			{ "城市网络", "City network" },
+--- a/plugin/src/main.cpp
++++ b/plugin/src/main.cpp
+@@ -747,6 +747,21 @@
+ 	// SolNet live pages: "@news", "@story:<quest form ID hex>", "@here", "@ship", "@me"
+ 	std::vector<Web::Block> LivePage(const std::string& a_id)
+ 	{
++		if (a_id == "@cc:status") return Stats::Blocks(Stats::Ship());
++		if (a_id == "@cc:cruise-list") {
++			if (GameMenuOpen()) return {Web::Paragraph("Close the game menu and retry.")};
++			return Stats::CaptainCruiseList();
++		}
++		if (a_id == "@cc:eng-plus" || a_id == "@cc:eng-minus") {
++			if (!Ui::TakeCaptainCommand(a_id)) return {Web::Paragraph("No new command submitted. Return to Engineering to issue a fresh command."), Web::Link("Back to engineering", "power")};
++			if (GameMenuOpen()) return {Web::Paragraph("Close the game menu and retry.")};
++			return Stats::CaptainPowerTest(a_id == "@cc:eng-plus" ? 1 : -1);
++		}
++		if (a_id == "@cc:select-sol" || a_id == "@cc:select-alpha") {
++			const std::string name = a_id == "@cc:select-sol" ? "Sol" : "Alpha Centauri";
++			REX::INFO("captain: interstellar destination selected {} (UI test only)", name);
++			return {Web::Pair("Selected destination", name), Web::Note("Selection recorded. Direct FTL dispatch is not enabled in this test build."), Web::Link("Back to FTL", "ftl")};
++		}
+ 		if (a_id == "@ssnn") return Stats::News({});
+ 		if (a_id.rfind("@ssnnlist:", 0) == 0) return Stats::News(a_id.substr(10));
+ 		if (a_id.rfind("@ssnn:", 0) == 0) return Stats::NewsStory(std::uint32_t(std::strtoul(a_id.c_str() + 6, nullptr, 16)));
+@@ -1130,7 +1145,7 @@
+ 				                  id.rfind("@missions:", 0) == 0 || id.rfind("@mission:", 0) == 0 || id.rfind("@friend:", 0) == 0 ||
+ 				                  id == "@forum" || id.rfind("@board:", 0) == 0 || id.rfind("@thread:", 0) == 0 || id.rfind("@mail", 0) == 0 ||
+ 				                  id.rfind("@search:", 0) == 0 || id == "@trending" || id == "@bounty" || id == "@homes";
+-				const bool once = id.rfind("@pay:", 0) == 0 || id.rfind("@accept:", 0) == 0 || id.rfind("@refresh:", 0) == 0 ||
++				const bool once = id.rfind("@cc:", 0) == 0 || id.rfind("@pay:", 0) == 0 || id.rfind("@accept:", 0) == 0 || id.rfind("@refresh:", 0) == 0 ||
+ 				                  id.rfind("@list:", 0) == 0 || id.rfind("@unlist:", 0) == 0 || id.rfind("@paybounty:", 0) == 0;
+ 				// pages that hand out pay tokens keep them for a while
+ 				const bool order = id.rfind("@buy:", 0) == 0 || id.rfind("@sellitem:", 0) == 0 || id == "@bounty" || id == "@sell" || id.rfind("@sell:", 0) == 0;
+--- a/plugin/src/stats.cpp
++++ b/plugin/src/stats.cpp
+@@ -750,6 +750,80 @@
+ 		for (const auto& r : a_rows) {
+ 			out.push_back(r.header ? Web::Heading(r.label) : Web::Pair(r.label, r.value, r.fraction));
+ 		}
++		return out;
++	}
++
++	// Captain app: only commands explicitly selected by the player. Never poll a power setter.
++	void* CaptainAboard()
++	{
++		auto* p = Player();
++		if (!p || !At<void*>(p, 0xB0)) return nullptr;
++		using ship_t = void* (*)(void*, bool);
++		auto* aboard = reinterpret_cast<ship_t>(kGetSpaceship.address())(p, true);
++		if (!aboard) return nullptr;
++		HomeShip home;
++		if (home.ref != aboard) return nullptr;
++		const auto* galaxy = RE::TESForm::LookupByID(0x00018343);
++		if (!galaxy || At<const void*>(aboard, 0xB0) != galaxy) return nullptr;
++		return aboard; // borrowed from the player, not from HomeShip's acquired reference
++	}
++
++	std::vector<Web::Block> CaptainPowerTest(int delta)
++	{
++		REX::INFO("captain: engine power probe begin delta={}", delta);
++		auto* ship = CaptainAboard();
++		if (!ship || (delta != 1 && delta != -1)) return {Web::Paragraph("Refused: not aboard your home ship in space.")};
++		const auto initiated = Value(ship, 0x0000821D);
++		if (!std::isfinite(initiated) || initiated != 0.0f) return {Web::Paragraph("Refused: jump state not idle.")};
++		using LookupName = RE::TESForm* (*)(const char*);
++		const auto* calc = reinterpret_cast<LookupName>(REL::ID(47403).address())("SpaceshipGravJumpCalculation");
++		if (!calc) return {Web::Paragraph("Refused: grav calculation state unavailable.")};
++		const auto calculating = Value(ship, calc->GetFormID());
++		if (!std::isfinite(calculating) || calculating != 0.0f) return {Web::Paragraph("Refused: grav calculation not idle.")};
++		using CruiseActive = bool (*)();
++		if (reinterpret_cast<CruiseActive>(REL::ID(1016812).address())()) return {Web::Paragraph("Refused: cruise active.")};
++		const auto id = reinterpret_cast<RE::TESForm*>(ship)->GetFormID();
++		char target[16]; std::snprintf(target, sizeof(target), "%08X", id);
++		const std::string command = std::string(target) + (delta > 0 ? ".addpower eng 1" : ".removepower eng 1");
++		REX::INFO("captain: console power dispatch {}", command);
++		RunNative(kExecuteConsole, command);
++		REX::INFO("captain: console power dispatch returned");
++		return { Web::Paragraph("Engine power command submitted. Allocation is not yet verified; inspect ship power after this test."),
++		         Web::Note("No reactor or power-memory override is used."), Web::Link("Back to engineering", "power") };
++	}
++
++	std::vector<Web::Block> CaptainCruiseList()
++	{
++		REX::INFO("captain: local destination read begin");
++		auto* ship = CaptainAboard();
++		if (!ship) return {Web::Paragraph("Refused: not aboard your home ship in space.")};
++		const auto id = reinterpret_cast<RE::TESForm*>(ship)->GetFormID();
++		REX::INFO("captain: resolving current system for ship {:08X}", id);
++		const auto star = RE::BSGalaxy::GetSystemFormID(id);
++		if (!star || !*star) return {Web::Paragraph("Current star system could not be resolved.")};
++		REX::INFO("captain: resolved star {:08X}; resolving numeric system", *star);
++		const auto numeric = RE::BSGalaxy::GetNumericSystemID(*star);
++		if (!numeric) return {Web::Paragraph("Current system index unavailable.")};
++		std::vector<Web::Block> out{Web::Heading("Current-system planets and moons"), Web::Note("Read-only destination discovery test; no cruise command is sent.")};
++		std::vector<std::uint32_t> seen;
++		REX::INFO("captain: starting bounded body enumeration, numeric system {}", *numeric);
++		// Bounded ordinal enumeration through the CommonLibSF API used by Starmap Cruise.
++		for (std::uint32_t ordinal = 1; ordinal <= 128; ++ordinal) {
++			const auto body = RE::BSGalaxy::GetBodyFormID(*numeric, ordinal);
++			if (!body || !*body || std::find(seen.begin(), seen.end(), *body) != seen.end()) continue;
++			const auto* form = RE::TESForm::LookupByID(*body);
++			if (!form || form->GetFormType() != RE::FormType::kPNDT || form->IsDeleted()) continue;
++			const auto check = RE::BSGalaxy::GetSystemFormID(*body);
++			if (!check || *check != *star) continue;
++			seen.push_back(*body);
++			auto name = Name(form);
++			if (name.empty()) name = "Unnamed body";
++			char label[16]; std::snprintf(label, sizeof(label), "%08X", *body);
++			out.push_back(Web::Pair(name, label));
++		}
++		REX::INFO("captain: local destination read returned {} bodies", seen.size());
++		if (seen.empty()) out.push_back(Web::Paragraph("No planets or moons resolved by this test."));
++		out.push_back(Web::Link("Back to cruise", "cruise"));
+ 		return out;
+ 	}
+ 
+--- a/plugin/src/stats.h
++++ b/plugin/src/stats.h
+@@ -18,6 +18,8 @@
+ 	std::vector<Ui::InfoRow> Character();
+ 	std::vector<Ui::InfoRow> Ship();
+ 	std::vector<Ui::InfoRow> Location();
++	std::vector<Web::Block> CaptainPowerTest(int delta);
++	std::vector<Web::Block> CaptainCruiseList();
+ 
+ 	// player level (0 if the player is not ready); used for the level-up message
+ 	int PlayerLevel();
+--- a/plugin/src/ui.cpp
++++ b/plugin/src/ui.cpp
+@@ -409,6 +409,7 @@
+ 		{ "星网", "网", 0xE909, 0.30f },    // World: radio and data
+ 		{ "设置", "设", 0xE713, 0.05f },    // Settings
+ 		{ "充电", "电", 0xE945, 0.05f },    // LightningBolt
++		{ "舰长", "舰", 0xE707, 0.15f },    // Captain command
+ 	};
+ 	// a new app without a drain fails to build
+ 	constexpr bool EveryAppDrains()
+@@ -434,6 +435,7 @@
+ 		kAppWeb,
+ 		kAppSettings,
+ 		kAppCharge,
++		kAppCaptain,
+ 	};
+ 
+ 	struct State
+@@ -520,7 +522,8 @@
+ 		case kAppCamera: return kCameraPage;
+ 		case kAppGallery: return kGalleryPage;
+ 		case kAppMusic: return kMusicListPage;
+-		case kAppWeb: return kWebPage;
++		case kAppWeb:
++		case kAppCaptain: return kWebPage;
+ 		case kAppSettings: return kSettingsPage;
+ 		case kAppCharge: return kChargePage;
+ 		default: return kPlaceholderPage;
+@@ -690,6 +693,7 @@
+ 		int         scroll = 0; // content pixels scrolled
+ 	};
+ 	WebLoc                                         g_webCur;
++	std::string g_captainCommand;  // explicit click, consumed once on the game thread
+ 	std::vector<WebLoc>                            g_webBack;      // history
+ 	int                                            g_webBookmark = 0;
+ 	int                                            g_signal = -1;  // bars 0..4; -1 = not known yet (shown as full)
+@@ -2436,6 +2440,12 @@
+ 		return it == pages.end() ? nullptr : &it->second;
+ 	}
+ 
++	bool CaptainLocal(const WebLoc& loc)
++	{
++		const auto& sites = Web::Sites();
++		return loc.site >= 0 && loc.site < int(sites.size()) && sites[std::size_t(loc.site)].id == "captainnav";
++	}
++
+ 	// link target -> location: "page", "site:page", "site:" (home), "@live[:arg]" (same site)
+ 	bool WebResolve(const WebLoc& a_from, const std::string& a_target, WebLoc& a_to)
+ 	{
+@@ -2853,7 +2863,7 @@
+ 		const auto& sites = Web::Sites();
+ 		if (a_loc.site < 0 || a_loc.site >= int(sites.size()) || Web::Ads().empty()) return false;
+ 		const auto& id = sites[std::size_t(a_loc.site)].id;
+-		if (id == "bank" || id == "mail" || id == "ads") return false;
++		if (id == "bank" || id == "mail" || id == "ads" || id == "captainnav") return false;
+ 		for (const char* p : { "@pay:", "@buy:", "@sellitem:", "@list:", "@unlist:", "@paybounty:", "@accept:", "@refresh:" }) {
+ 			if (a_loc.page.rfind(p, 0) == 0) return false;
+ 		}
+@@ -3008,10 +3018,11 @@
+ 		auto&       cur = g_webCur;
+ 		const auto& site = Web::Sites()[std::size_t(cur.site)];
+ 		const auto  key = WebKey(cur);
+-		const bool  fav = WebIsFav(key);
++		const bool local = CaptainLocal(cur);
++		const bool  fav = !local && WebIsFav(key);
+ 		// the selection from the last layout of this page: a slider takes Left / Right
+ 		const bool  onSlider = g_webDrawnKey == key && cur.sel >= 0 && cur.sel < int(g_webLinks.size()) && g_webLinks[std::size_t(cur.sel)].slider;
+-		const int   bottom = onSlider ? Prompts(c, { { "←→", Tr("调整数量") }, { "Enter", Tr("确认") }, { Tr("退格"), Tr("返回") } }) :
++		const int   bottom = local && !onSlider ? Prompts(c, { { "Enter", Tr("打开") }, { Tr("退格"), Tr("返回") } }) : onSlider ? Prompts(c, { { "←→", Tr("调整数量") }, { "Enter", Tr("确认") }, { Tr("退格"), Tr("返回") } }) :
+ 		                                Prompts(c, { { "→", fav ? Tr("取消收藏") : Tr("收藏") }, { "Enter", Tr("打开") }, { Tr("退格"), Tr("返回") } });
+ 		const float tf = std::max(18.0f, H * 0.062f);
+ 		int         y = Header(c, a_y, Fit(WebTitle(cur), tf, c.w - 2 * pad - int(tf * 1.2f)).c_str());
+@@ -3022,18 +3033,18 @@
+ 				if (ch == ':') ch = '/';
+ 			}
+ 		}
+-		y = AddressBar(c, y, "sn://" + site.id + "/" + path, fav);
++		if (!local) y = AddressBar(c, y, "sn://" + site.id + "/" + path, fav);
+ 		const int   top = y, limit = bottom - int(H * 0.01f);
+ 		const float f = std::max(13.0f, H * 0.04f);
+ 		g_webDrawnKey = key;
+ 		g_webLinks.clear();
+ 		g_webViewH = std::max(1, limit - top);
+ 		g_webContentH = 0;
+-		if (g_signal < 0 && !g_webVisited.count(key)) {
++		if (!local && g_signal < 0 && !g_webVisited.count(key)) {
+ 			TextCentered(c, c.w / 2, top + int(H * 0.2f), Tr("正在搜索信号…"), f, kDim);
+ 			return;
+ 		}
+-		if (!Online() && !g_webVisited.count(key)) {
++		if (!local && !Online() && !g_webVisited.count(key)) {
+ 			if (HasIcon(0xE871)) Icon(c, c.w / 2, top + int(H * 0.12f), 0xE871, H * 0.08f, kDim);
+ 			TextCentered(c, c.w / 2, top + int(H * 0.2f), Tr("无法连接到星网"), std::max(16.0f, H * 0.05f), kText);
+ 			int ly = top + int(H * 0.28f);
+@@ -3048,10 +3059,10 @@
+ 		auto addLive = [&](const std::string& a_id) {
+ 			const auto it = g_webLive.find(a_id);
+ 			if (it == g_webLive.end()) {
+-				blocks.push_back(Web::Note(Tr(Online() ? "正在连接…" : "离线，暂无内容")));
++				blocks.push_back(Web::Note(Tr((local || Online()) ? "正在连接…" : "离线，暂无内容")));
+ 				return;
+ 			}
+-			if (!Online()) blocks.push_back(Web::Note(Tr("离线 · 显示的是缓存内容")));
++			if (!local && !Online()) blocks.push_back(Web::Note(Tr("离线 · 显示的是缓存内容")));
+ 			blocks.insert(blocks.end(), it->second.begin(), it->second.end());
+ 		};
+ 		if (!cur.page.empty() && cur.page[0] == '@') {
+@@ -3709,11 +3720,24 @@
+ 				}
+ 				if (st.page == kWebPage) {
+ 					g_webCur = {};
++					g_captainCommand.clear();
+ 					g_webBack.clear();
+ 					g_kbd = {};
+ 					g_webPopup = -1;
+ 					g_webBookmark = 0;
+ 					g_webStartCol = 0;
++					if (st.openedApp == kAppCaptain) {
++						const int site = Web::Find("captainnav");
++						if (site >= 0) {
++							g_webCur.site = site;
++							g_webCur.page = Web::Sites()[std::size_t(site)].home;
++							g_webCur.sel = -1;
++							Log("captain: home app opened");
++						} else {
++							st.page = kPlaceholderPage;
++							Log("captain: missing captainnav.json");
++						}
++					}
+ 				}
+ 				break;
+ 			default: return Action::kNone;
+@@ -4066,6 +4090,7 @@
+ 			auto&       w = g_webCur;
+ 			const auto& sites = Web::Sites();
+ 			auto        go = [&](WebLoc a_to) {
++				g_captainCommand.clear();
+ 				g_webBack.push_back(w);
+ 				if (g_webBack.size() > 40) g_webBack.erase(g_webBack.begin());
+ 				w = std::move(a_to);
+@@ -4324,7 +4349,9 @@
+ 					return Action::kNone;
+ 				}
+ 				if (!to.page.empty() && to.page[0] == '@') to.title = link.label;
++				const bool captainClick = st.openedApp == kAppCaptain && CaptainLocal(w) && CaptainLocal(to) && (to.page == "@cc:eng-plus" || to.page == "@cc:eng-minus");
+ 				go(std::move(to));
++				if (captainClick) g_captainCommand = w.page;
+ 				break;
+ 			}
+ 			case Key::kLeft:
+@@ -4343,7 +4370,7 @@
+ 					if (g_webSliders.size() > 200) g_webSliders.erase(g_webSliders.begin());
+ 					break;
+ 				}
+-				if (a_key == Key::kLeft) return Action::kNone;  // Back goes back
++				if (a_key == Key::kLeft || CaptainLocal(w)) return Action::kNone;  // Back goes back
+ 				// Right: add to / remove from the favourites
+ 				const auto key = WebKey(w);
+ 				const auto it = std::find_if(g_webFavs.begin(), g_webFavs.end(), [&](const WebFav& a_f) { return WebKey(a_f.loc) == key; });
+@@ -4362,12 +4389,14 @@
+ 				break;
+ 			}
+ 			case Key::kBack: {
++				g_captainCommand.clear();
+ 				// like a phone browser: the previous page (where it was scrolled to), the start page when there is none
+ 				if (!g_webBack.empty()) {
+ 					w = g_webBack.back();
+ 					g_webBack.pop_back();
+ 				} else {
+ 					w = {};
++					if (st.openedApp == kAppCaptain) st.page = kHome;
+ 				}
+ 				g_sel.page = -1;
+ 				webMove = -1;
+@@ -4445,6 +4474,7 @@
+ 		g_state.page = g_battery <= 0 ? kChargePage : kHome;
+ 		g_state.openedApp = g_battery <= 0 ? int(kAppCharge) : g_state.openedApp;
+ 		g_state.chargeStep = 0;
++		g_captainCommand.clear();
+ 		g_camOpen = false;
+ 		g_signal = -1;  // measured again by the game thread (the player may have moved since)
+ 		g_anim.kind = Anim::kNone;
+@@ -4625,7 +4655,15 @@
+ 	std::vector<std::string> WantsWeb()
+ 	{
+ 		std::lock_guard lk(g_lock);
+-		return g_state.page == kWebPage && Online() ? WebLiveIds(g_webCur) : std::vector<std::string>{};
++		return g_state.page == kWebPage && (Online() || CaptainLocal(g_webCur)) ? WebLiveIds(g_webCur) : std::vector<std::string>{};
++	}
++
++	bool TakeCaptainCommand(const std::string& id)
++	{
++		std::lock_guard lk(g_lock);
++		if (g_state.page != kWebPage || g_state.openedApp != kAppCaptain || !CaptainLocal(g_webCur) || g_webCur.page != id || g_captainCommand != id) return false;
++		g_captainCommand.clear();
++		return true;
+ 	}
+ 
+ 	void SetWeb(const std::string& a_id, std::vector<Web::Block> a_blocks)
+--- a/plugin/src/ui.h
++++ b/plugin/src/ui.h
+@@ -173,6 +173,7 @@
+ 	// the live pages shown or included by the open browser page ("@news", "@story:0001ABCD", "@here", ...); empty if
+ 	// none or no signal; feed each with SetWeb
+ 	std::vector<std::string> WantsWeb();
++	bool TakeCaptainCommand(const std::string& id);
+ 	void        SetWeb(const std::string& a_id, std::vector<Web::Block> a_blocks);
+ 	void        SetWebVars(std::map<std::string, std::string> a_vars);  // {name}, {credits}, ...
+ 
+--- a/plugin/src/web.cpp
++++ b/plugin/src/web.cpp
+@@ -108,6 +108,7 @@
+ 			a_error = "bad id";
+ 			return false;
+ 		}
++		if (a_site.id == "captainnav") a_site.hidden = true;
+ 		a_site.title = a_j.contains("title") ? TextOf(a_j["title"]) : Web::Text{ a_site.id, {} };
+ 		if (a_j.contains("sub")) a_site.sub = TextOf(a_j["sub"]);
+ 		if (a_j.contains("home") && a_j["home"].is_string()) a_site.home = a_j["home"].get<std::string>();

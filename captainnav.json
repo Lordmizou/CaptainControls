@@ -1,0 +1,176 @@
+{
+  "id": "captainnav",
+  "title": "Captain",
+  "sub": "Shipboard controls",
+  "icon": "E707",
+  "home": "home",
+  "pages": {
+    "home": {
+      "title": "Captain Command",
+      "blocks": [
+        {
+          "note": "LOCAL SHIP NETWORK // TEST BUILD 0.2"
+        },
+        {
+          "kv": [
+            "Current system",
+            "{system}"
+          ]
+        },
+        {
+          "kv": [
+            "Location",
+            "{place}"
+          ]
+        },
+        {
+          "hr": true
+        },
+        {
+          "link": "Interstellar navigation",
+          "to": "ftl",
+          "sub": "Sol / Alpha Centauri"
+        },
+        {
+          "link": "Cruise navigation",
+          "to": "cruise",
+          "sub": "Current-system destinations"
+        },
+        {
+          "link": "Engineering",
+          "to": "power",
+          "sub": "Reactor and power allocation"
+        },
+        {
+          "link": "Ship status",
+          "to": "@cc:status",
+          "sub": "Existing live ship telemetry"
+        }
+      ]
+    },
+    "ftl": {
+      "title": "Interstellar navigation",
+      "blocks": [
+        {
+          "note": "Destination selection test. No jump command is sent in this build."
+        },
+        {
+          "link": "Sol",
+          "to": "sol"
+        },
+        {
+          "link": "Alpha Centauri",
+          "to": "alpha"
+        }
+      ]
+    },
+    "sol": {
+      "title": "Sol",
+      "blocks": [
+        {
+          "p": "Select Sol for the first phone route test."
+        },
+        {
+          "link": "Confirm destination selection",
+          "to": "@cc:select-sol"
+        },
+        {
+          "link": "Cancel",
+          "to": "ftl"
+        }
+      ]
+    },
+    "alpha": {
+      "title": "Alpha Centauri",
+      "blocks": [
+        {
+          "p": "Select Alpha Centauri for the first phone route test."
+        },
+        {
+          "link": "Confirm destination selection",
+          "to": "@cc:select-alpha"
+        },
+        {
+          "link": "Cancel",
+          "to": "ftl"
+        }
+      ]
+    },
+    "cruise": {
+      "title": "Cruise navigation",
+      "blocks": [
+        {
+          "kv": [
+            "Current system",
+            "{system}"
+          ]
+        },
+        {
+          "link": "Read local destinations",
+          "to": "@cc:cruise-list",
+          "sub": "Read-only planets and moons"
+        },
+        {
+          "note": "Autopilot dispatch remains disabled in this diagnostic build."
+        }
+      ]
+    },
+    "power": {
+      "title": "Engineering",
+      "blocks": [
+        {
+          "note": "TEST ONLY // Run at rest, in space, on a disposable save."
+        },
+        {
+          "link": "View ship / reactor status",
+          "to": "@cc:status"
+        },
+        {
+          "link": "Engine +1",
+          "to": "engplus",
+          "sub": "Test the built-in power command"
+        },
+        {
+          "link": "Engine -1",
+          "to": "engminus",
+          "sub": "Test the built-in power command"
+        },
+        {
+          "note": "GRV, shields and weapons remain locked until the first allocation command is verified. No simulated power values."
+        }
+      ]
+    },
+    "engplus": {
+      "title": "Confirm: Engine +1",
+      "blocks": [
+        {
+          "p": "Submit one native console power command to your home ship. Make sure a reactor point is free."
+        },
+        {
+          "link": "Execute once",
+          "to": "@cc:eng-plus"
+        },
+        {
+          "link": "Cancel",
+          "to": "power"
+        }
+      ]
+    },
+    "engminus": {
+      "title": "Confirm: Engine -1",
+      "blocks": [
+        {
+          "p": "Submit one native console power command to your home ship. Ensure at least one engine point is allocated."
+        },
+        {
+          "link": "Execute once",
+          "to": "@cc:eng-minus"
+        },
+        {
+          "link": "Cancel",
+          "to": "power"
+        }
+      ]
+    }
+  }
+}

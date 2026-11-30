@@ -1,0 +1,25 @@
+name: Build Captain Controls
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - 'CaptainApp.patch'
+      - 'captainnav.json'
+      - 'Build-Captain.ps1'
+      - '.github/workflows/build.yml'
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: xmake-io/github-action-setup-xmake@v1
+        with:
+          xmake-version: latest
+      - name: Build patched phone and MO2 archive
+        shell: pwsh
+        run: ./Build-Captain.ps1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: CaptainControls-v0.2-MO2
+          path: CaptainControls_v0.2_MO2.zip
+          if-no-files-found: error
