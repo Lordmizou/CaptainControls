@@ -153,7 +153,7 @@ index 991f3d4..064faa9 100644
  			{ "飞船中继", "Ship relay" },
  			{ "城市网络", "City network" },
 diff --git a/plugin/src/main.cpp b/plugin/src/main.cpp
-index 376e2bd..68ddf63 100644
+index 376e2bd..dcbb176 100644
 --- a/plugin/src/main.cpp
 +++ b/plugin/src/main.cpp
 @@ -342,6 +342,11 @@ namespace
@@ -333,12 +333,12 @@ index 376e2bd..68ddf63 100644
  			if (gameHours >= 0 && hours > gameHours && hours - gameHours < 0.05) Battery::Standby(hours - gameHours, Ui::GetSettings().battery);
  			gameHours = hours;
  			Stats::BankTick(silent);  // SolNet bank ledger
-+			if(!menu && !silent) Stats::CaptainObserveVisit();
++			// 0.5.3 regression isolation: no background native visit polling.
  			Stats::FeedTick(silent);  // Crewline
  			Stats::MarketTick();      // second-hand market sales
  			if (g_acceptWatch) {
 diff --git a/plugin/src/stats.cpp b/plugin/src/stats.cpp
-index 13caedd..a6d00b6 100644
+index 13caedd..711c81e 100644
 --- a/plugin/src/stats.cpp
 +++ b/plugin/src/stats.cpp
 @@ -17,6 +17,7 @@
@@ -371,7 +371,7 @@ index 13caedd..a6d00b6 100644
  namespace
  {
  	constexpr REL::ID kGetValue{ 118329 };
-@@ -753,6 +769,497 @@ namespace Stats
+@@ -753,6 +769,507 @@ namespace Stats
  		return out;
  	}
  
@@ -700,39 +700,49 @@ index 13caedd..a6d00b6 100644
 +	}
 +	std::vector<Web::Block> CaptainCruiseList(bool systemMap)
 +	{
-+		REX::INFO("captain: local destination discovery begin");
++		REX::INFO("captain 0.5.3: indexed local discovery begin map={}", systemMap);
 +		auto* ship = CaptainAboard();
-+		const auto star = systemMap ? CaptainObservedStar(ship) : CaptainStar(ship);
-+		if (!star) return {Web::Paragraph("Current system unavailable."), Web::Link("Back to cruise", "cruise")};
-+		const auto currentBody=systemMap?CaptainCurrentBody(ship,star):0;
-+		// Copy planet IDs under the same form-map read lock used by the stock phone.
-+		// Resolve galaxy membership only AFTER releasing the lock (native calls can lock the map).
-+		std::vector<std::uint32_t> ids;
-+		auto* map = *reinterpret_cast<std::uint8_t**>(kAllForms.address());
-+		if (map) {
-+			auto* lock = reinterpret_cast<RE::BSReadWriteLock*>(map + 0x30);
-+			ids.reserve(16384);
-+			lock->LockRead();
-+			const auto* entries = *reinterpret_cast<const std::uint8_t* const*>(map + 0x10);
-+			const auto capacity = *reinterpret_cast<const std::uint64_t*>(map + 0x18);
-+			for (std::uint64_t i = 0; entries && i < capacity && i < (1ull << 26); ++i) {
-+				const auto* e = entries + i * 0x18;
-+				const auto* f = *reinterpret_cast<const RE::TESForm* const*>(e + 8);
-+				if (f && *reinterpret_cast<const std::uint32_t*>(e) == f->GetFormID() && At<std::uint8_t>(f, 0x2E) == 0xBA && ids.size() < 16384) ids.push_back(f->GetFormID());
-+			}
-+			lock->UnlockRead();
-+		}
++		REX::INFO("captain 0.5.3: aboard={}", ship != nullptr);
++		if (!ship) return {Web::Paragraph("Board your home ship in space."), Web::Link("Back to cruise", "cruise")};
++		std::uint32_t currentBody=0;
++		using BodyFn = std::uint32_t* (*)(std::uint32_t*, void*);
++		REX::INFO("captain 0.5.3: resolving ship body");
++		reinterpret_cast<BodyFn>(REL::ID(1015263).address())(&currentBody,ship);
++		REX::INFO("captain 0.5.3: ship body={:08X}",currentBody);
++		const auto star = CaptainStarOf(currentBody);
++		REX::INFO("captain 0.5.3: ship star={:08X}", star);
++		if (!star || !CaptainValidStar(star)) return {Web::Paragraph("Current system unavailable."), Web::Link("Back to cruise", "cruise")};
++		// Avoid scanning the live TESForm hash table, or resolving every planet through
++		// native galaxy functions while a system transition may still be settling.
++		const auto& index = CaptainBodyIndex();
++		const auto& stars = CaptainStarIndex();
++		REX::INFO("captain 0.5.3: master index bodies={} stars={}", index.size(), stars.size());
++		const auto it = stars.find(star);
++		std::uint32_t numeric = 0;
++		if (star == 0x5E5CBu) numeric = 0; // Sol: observed numeric system ID
++		else if (star == 0x5E60Au) numeric = 0x11720u; // Alpha Centauri: observed numeric ID
++		else if (it != stars.end()) numeric = it->second.system;
++		else return {Web::Paragraph("System not present in the base-master index. Use starmap."), Web::Link("Back to cruise", "cruise")};
++		if (index.empty()) return {Web::Paragraph("Planet index unavailable. Use starmap."), Web::Link("Back to cruise", "cruise")};
 +		std::vector<std::pair<std::string,std::uint32_t>> bodies;
-+		for (const auto id : ids) if (CaptainStarOf(id) == star) bodies.emplace_back(CaptainFormName(id), id);
++		for (const auto& [id,body] : index) {
++			if (body.system != numeric) continue;
++			const auto* form = RE::TESForm::LookupByID(id);
++			if (!form || At<std::uint8_t>(form,0x2E)!=0xBA) continue;
++			bodies.emplace_back(CaptainFormName(id),id);
++		}
 +		std::sort(bodies.begin(), bodies.end());
-+		REX::INFO("captain: cruise list star={:08X} scanned={} matched={}", star, ids.size(), bodies.size());
++		REX::INFO("captain 0.5.3: indexed list star={:08X} numeric={:08X} matched={}", star, numeric, bodies.size());
 +		std::vector<Web::Block> out{Web::Pair("Current system", CaptainFormName(star)), Web::Heading("Planets and moons")};
-+		// Only the visual map reads the base master. Ordinary cruise remains unchanged.
-+		const CaptainOrbits::Index* orbits = nullptr;
++		const CaptainOrbits::Index* orbits = systemMap ? &index : nullptr;
 +		if (systemMap) {
-+			orbits = &CaptainBodyIndex();
-+			REX::INFO("captain: base PNDT hierarchy records={} current body={:08X}", orbits->size(),currentBody);
-+			if(currentBody) { char hex[16]; std::snprintf(hex,sizeof(hex),"%08X",currentBody); out.push_back(Web::Pair("Current body target",std::string("@cc:cruise-go:")+hex)); }
++			// Only select a body reported directly by the native ship-body lookup and
++			// present in this list. In deep space this often reports the ship itself.
++			if (std::any_of(bodies.begin(), bodies.end(), [&](const auto& item){return item.second==currentBody;})) {
++				char hex[16]; std::snprintf(hex,sizeof(hex),"%08X",currentBody);
++				out.push_back(Web::Pair("Current body target",std::string("@cc:cruise-go:")+hex));
++			}
++			REX::INFO("captain 0.5.3: current body candidate={:08X}",currentBody);
 +		}
 +		for (const auto& [name, id] : bodies) {
 +			char hex[16]; std::snprintf(hex,sizeof(hex),"%08X",id);
@@ -788,7 +798,7 @@ index 13caedd..a6d00b6 100644
 +	{
 +		if(!CaptainRuntime()) return {Web::Paragraph("Navigation unavailable on this runtime.")};
 +		CaptainOpenHistory();
-+		auto* ship=CaptainAboard();const auto origin=CaptainObservedStar(ship);
++		auto* ship=CaptainAboard();const auto origin=CaptainStar(ship);
 +		std::vector<Web::Block> out{Web::Pair("Current system",CaptainFormName(origin)),Web::Heading("Recently visited systems")};
 +		const auto add=[&](std::uint32_t id,const std::string& name) {
 +			if(id==origin || !CaptainValidStar(id)) return;
@@ -806,7 +816,7 @@ index 13caedd..a6d00b6 100644
 +		for(const auto id:{0x5E5CBu,0x5E60Au}) if(id!=origin && std::none_of(captainVisits.begin(),captainVisits.end(),[&](const auto& v){return v.star==id;})) {
 +			if(!heading) {out.push_back(Web::Heading("Starter destinations"));heading=true;} add(id,CaptainFormName(id));
 +		}
-+		if(captainVisits.empty()) out.push_back(Web::Note("Travel history starts with this update."));
++		out.push_back(Web::Note("Automatic visit recording paused for this stability test."));
 +		out.push_back(Web::Note("Single-hop routes only. Destinations beyond range require the starmap."));
 +		return out;
 +	}
@@ -891,7 +901,7 @@ index 419b596..465beba 100644
  	// player level (0 if the player is not ready); used for the level-up message
  	int PlayerLevel();
 diff --git a/plugin/src/ui.cpp b/plugin/src/ui.cpp
-index f845d6b..03055f0 100644
+index f845d6b..1e47615 100644
 --- a/plugin/src/ui.cpp
 +++ b/plugin/src/ui.cpp
 @@ -13,6 +13,7 @@
@@ -1490,7 +1500,7 @@ index f845d6b..03055f0 100644
 +				g_webDrawnKey.clear();
 +				g_webLinks.clear();
 +				g_sel.page = -1;
-+				Log("captain: default landing page opened");
++				Log("captain 0.5.3: default landing page opened (indexed discovery; visit polling disabled)");
 +			} else {
 +				Log("captain: default landing page unavailable; showing app grid");
 +			}

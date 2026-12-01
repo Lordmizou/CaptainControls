@@ -9,7 +9,7 @@
       "title": "Captain Command",
       "blocks": [
         {
-          "note": "LOCAL SHIP NETWORK // CAPTAIN CONTROLS 0.5.2"
+          "note": "LOCAL SHIP NETWORK // CAPTAIN CONTROLS 0.5.3"
         },
         {
           "kv": [
@@ -23,7 +23,7 @@
         {
           "link": "Interstellar navigation",
           "to": "ftl",
-          "sub": "Recently visited systems"
+          "sub": "Previously recorded systems"
         },
         {
           "link": "Cruise navigation",
