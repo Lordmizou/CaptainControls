@@ -9,7 +9,7 @@
       "title": "Captain Command",
       "blocks": [
         {
-          "note": "LOCAL SHIP NETWORK // CAPTAIN CONTROLS 0.4.3"
+          "note": "LOCAL SHIP NETWORK // CAPTAIN CONTROLS 0.5.0"
         },
         {
           "kv": [
@@ -29,6 +29,11 @@
           "link": "Cruise navigation",
           "to": "cruise",
           "sub": "Current-system destinations"
+        },
+        {
+          "link": "System map",
+          "to": "@cc:system-map",
+          "sub": "Visual cruise navigation"
         },
         {
           "link": "Engineering",

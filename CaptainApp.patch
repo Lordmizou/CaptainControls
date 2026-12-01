@@ -11,7 +11,7 @@ index 991f3d4..064faa9 100644
  			{ "飞船中继", "Ship relay" },
  			{ "城市网络", "City network" },
 diff --git a/plugin/src/main.cpp b/plugin/src/main.cpp
-index 376e2bd..7df25a6 100644
+index 376e2bd..e66acca 100644
 --- a/plugin/src/main.cpp
 +++ b/plugin/src/main.cpp
 @@ -342,6 +342,11 @@ namespace
@@ -39,7 +39,7 @@ index 376e2bd..7df25a6 100644
  	// SolNet live pages: "@news", "@story:<quest form ID hex>", "@here", "@ship", "@me"
  	std::vector<Web::Block> LivePage(const std::string& a_id)
  	{
-+		if (a_id == "@cc:cruise-list") {
++		if (a_id == "@cc:cruise-list" || a_id == "@cc:system-map") {
 +			if (GameMenuOpen()) return {Web::Paragraph("Close the game menu and retry.")};
 +			return Stats::CaptainCruiseList();
 +		}
@@ -574,7 +574,7 @@ index 419b596..76d3db0 100644
  	// player level (0 if the player is not ready); used for the level-up message
  	int PlayerLevel();
 diff --git a/plugin/src/ui.cpp b/plugin/src/ui.cpp
-index f845d6b..6fa94d5 100644
+index f845d6b..90e8c94 100644
 --- a/plugin/src/ui.cpp
 +++ b/plugin/src/ui.cpp
 @@ -409,6 +409,7 @@ namespace
@@ -603,11 +603,12 @@ index f845d6b..6fa94d5 100644
  		case kAppSettings: return kSettingsPage;
  		case kAppCharge: return kChargePage;
  		default: return kPlaceholderPage;
-@@ -688,8 +691,11 @@ namespace
+@@ -688,8 +691,12 @@ namespace
  		std::string title;      // live pages: the label of the link that opened them
  		int         sel = -1;   // selected link (index in g_webLinks), -1 none
  		int         scroll = 0; // content pixels scrolled
 +		std::string powerFocus;  // restore selected component after a refreshed snapshot
++		float captainMapYaw = 0.0f; // schematic viewing angle, independent of flight controls
 +		bool captainInitialFocus = true;  // first actionable row once per newly opened Captain page
  	};
  	WebLoc                                         g_webCur;
@@ -615,7 +616,7 @@ index f845d6b..6fa94d5 100644
  	std::vector<WebLoc>                            g_webBack;      // history
  	int                                            g_webBookmark = 0;
  	int                                            g_signal = -1;  // bars 0..4; -1 = not known yet (shown as full)
-@@ -705,6 +711,7 @@ namespace
+@@ -705,6 +712,7 @@ namespace
  		bool        slider = false;  // a number picker (Web::Kind::kSlider): Left / Right change it
  		int         lo = 0, hi = 0;  // its range
  		int         value = 0;       // the number it shows
@@ -623,7 +624,7 @@ index f845d6b..6fa94d5 100644
  	};
  	std::vector<WebLinkPos> g_webLinks;
  	int                     g_webContentH = 0, g_webViewH = 1;
-@@ -2436,6 +2443,12 @@ namespace
+@@ -2436,6 +2444,12 @@ namespace
  		return it == pages.end() ? nullptr : &it->second;
  	}
  
@@ -636,7 +637,7 @@ index f845d6b..6fa94d5 100644
  	// link target -> location: "page", "site:page", "site:" (home), "@live[:arg]" (same site)
  	bool WebResolve(const WebLoc& a_from, const std::string& a_target, WebLoc& a_to)
  	{
-@@ -2853,7 +2866,7 @@ namespace
+@@ -2853,7 +2867,7 @@ namespace
  		const auto& sites = Web::Sites();
  		if (a_loc.site < 0 || a_loc.site >= int(sites.size()) || Web::Ads().empty()) return false;
  		const auto& id = sites[std::size_t(a_loc.site)].id;
@@ -645,7 +646,113 @@ index f845d6b..6fa94d5 100644
  		for (const char* p : { "@pay:", "@buy:", "@sellitem:", "@list:", "@unlist:", "@paybounty:", "@accept:", "@refresh:" }) {
  			if (a_loc.page.rfind(p, 0) == 0) return false;
  		}
-@@ -3008,10 +3021,12 @@ namespace
+@@ -3001,6 +3015,105 @@ namespace
+ 		}
+ 	}
+ 
++	// Captain map v1: project a schematic of the resolved current-system bodies.
++	// No game pointers, new native calls, or assumed ephemerides are used here.
++	// The links retain the real FormIDs from CaptainCruiseList, not the schematic positions.
++	void CaptainSphere(Canvas& c, float cx, float cy, float r, Rgb base)
++	{
++		for (int y = int(cy-r-1); y <= int(cy+r+1); ++y) {
++			for (int x = int(cx-r-1); x <= int(cx+r+1); ++x) {
++				const float nx = (x+0.5f-cx)/r, ny = (y+0.5f-cy)/r;
++				const float d2 = nx*nx+ny*ny;
++				const float edge = std::clamp((1.0f-std::sqrt(d2))*r+0.5f,0.0f,1.0f);
++				if (edge <= 0.0f) continue;
++				const float nz = std::sqrt(std::max(0.0f,1.0f-d2));
++				const float light = std::clamp(-0.45f*nx-0.42f*ny+0.78f*nz,0.0f,1.0f);
++				const auto shaded = Mix(Rgb{8,16,27}, base, 0.20f+0.80f*light);
++				c.Blend(x,y,shaded,edge);
++			}
++		}
++	}
++
++	bool DrawCaptainSystemMap(Canvas& c, WebLoc& cur, const std::vector<Web::Block>& blocks, int top, int limit)
++	{
++		std::string system;
++		std::vector<const Web::Block*> bodies;
++		for (const auto& b : blocks) {
++			if (b.kind == Web::Kind::kPair && b.text.Get() == "Current system") system = b.value.Get();
++			if (b.kind == Web::Kind::kLink && b.target.rfind("@cc:cruise-go:",0)==0) bodies.push_back(&b);
++		}
++		if (bodies.empty()) return false; // normal loading/error text and Back link
++		const int pad = Pad(c), width = c.w-2*pad;
++		const float f = std::max(11.0f,float(c.h)*0.038f);
++		const int height = limit-top;
++		if (width < 80 || height < int(f*6)) return false;
++		const int mapTop = top+int(f*2.35f);
++		const int mapH = std::max(1,std::min(int(width*1.04f),height-int(f*5.7f)));
++		const float cx = c.w*0.5f, cy = mapTop+mapH*0.5f;
++		const float rx = std::min(float(width)*0.43f,float(mapH)*0.67f);
++		constexpr float tau = 6.28318530718f;
++		constexpr float tilt = 0.62f;
++		constexpr Rgb cyan{132,220,246}, orbit{50,82,102}, deep{9,18,30};
++		const int n = int(bodies.size());
++		g_webLinks.clear();
++		for (const auto* b : bodies) g_webLinks.push_back({0,1,b->target,b->text.Get()});
++		g_webContentH = g_webViewH;
++		cur.scroll = 0;
++		if (cur.captainInitialFocus || cur.sel < 0 || cur.sel >= n) cur.sel = 0;
++		cur.captainInitialFocus = false;
++		g_sel.page = -1;
++		Text(c,pad,top,Fit(system,f*1.14f,width).c_str(),f*1.14f,kText);
++		Text(c,pad,top+int(f*1.22f),"SYSTEM SCHEMATIC / NOT TO SCALE",f*0.58f,kDim);
++		Rect(c,pad,mapTop,width,mapH,deep);
++		Frame(c,pad,mapTop,width,mapH,1,kLine);
++		const int saveY0=c.clipY0, saveY1=c.clipY1;
++		c.clipY0=mapTop; c.clipY1=mapTop+mapH;
++		// Deterministic background, and projected circular guide rings (not orbital tracks).
++		for (int i=0;i<80;++i) {
++			const int x=pad+3+(i*137+59) % std::max(1,width-6);
++			const int y=mapTop+3+(i*79+41) % std::max(1,mapH-6);
++			c.Blend(x,y,Rgb{143,179,205},i%7==0?0.75f:0.32f);
++		}
++		const int rings=std::clamp((n+5)/6,2,7);
++		const float outer = rx, inner = rx*0.28f;
++		for (int ring=0;ring<rings;++ring) {
++			const float r=inner+(outer-inner)*float(ring)/float(rings-1);
++			for (int k=0;k<720;++k) {
++				const float a=tau*float(k)/720.0f;
++				Disc(c,cx+std::cos(a)*r,cy+std::sin(a)*r*tilt,0.65f,orbit,0.85f);
++			}
++		}
++		struct Marker { int index; float x,y,r; };
++		std::vector<Marker> marks; marks.reserve(bodies.size());
++		const float pr=std::clamp(rx/(n>35?26.0f:n>14?19.0f:12.0f),3.0f,f*0.36f);
++		for (int i=0;i<n;++i) {
++			const int ring=i%rings, slot=i/rings, slots=(n-1-ring)/rings+1;
++			const float r=inner+(outer-inner)*float(ring)/float(rings-1);
++			const float a=tau*(float(slot)/float(slots)+float(ring)*0.137f)+cur.captainMapYaw;
++			marks.push_back({i,cx+std::cos(a)*r,cy+std::sin(a)*r*tilt,pr});
++		}
++		// Painter's order for the projected view. Draw the selected outline last.
++		std::sort(marks.begin(),marks.end(),[](const Marker& a,const Marker& b){return a.y<b.y;});
++		Disc(c,cx,cy,rx*0.14f,Rgb{251,169,61},0.12f);
++		Disc(c,cx,cy,rx*0.095f,Rgb{255,192,88},0.30f);
++		CaptainSphere(c,cx,cy,std::max(4.0f,rx*0.068f),Rgb{255,218,139});
++		const Rgb palette[]={{120,174,205},{186,144,105},{151,181,164},{175,161,188},{211,181,135},{154,167,180}};
++		Marker selected{};
++		for (const auto& m : marks) {
++			CaptainSphere(c,m.x,m.y,m.r,palette[m.index%6]);
++			if (m.index==cur.sel) selected=m;
++		}
++		Ring(c,selected.x,selected.y,selected.r+4.0f,2.0f,cyan);
++		c.clipY0=saveY0; c.clipY1=saveY1;
++		const int info=mapTop+mapH+int(f*0.35f);
++		Text(c,pad,info,"SELECTED DESTINATION",f*0.60f,kDim);
++		const auto index=std::to_string(cur.sel+1)+" / "+std::to_string(n);
++		Text(c,c.w-pad-TextWidth(index.c_str(),f*0.70f),info,index.c_str(),f*0.70f,cyan);
++		Text(c,pad,info+int(f*0.85f),Fit(g_webLinks[std::size_t(cur.sel)].label,f*1.08f,width).c_str(),f*1.08f,cyan);
++		Text(c,pad,info+int(f*2.12f),"Enter: engage cruise",f*0.76f,kText);
++		return true;
++	}
++
+ 	void DrawWebSite(Canvas& c, const State&, int a_y)
+ 	{
+ 		const float H = float(c.h), W = float(c.w);
+@@ -3008,10 +3121,13 @@ namespace
  		auto&       cur = g_webCur;
  		const auto& site = Web::Sites()[std::size_t(cur.site)];
  		const auto  key = WebKey(cur);
@@ -653,14 +760,15 @@ index f845d6b..6fa94d5 100644
 +		const bool local = CaptainLocal(cur);
 +		const bool  fav = !local && WebIsFav(key);
 +		const bool  powerPage = local && cur.page == "@cc:power-read";
++		const bool mapPage = local && cur.page == "@cc:system-map";
  		// the selection from the last layout of this page: a slider takes Left / Right
  		const bool  onSlider = g_webDrawnKey == key && cur.sel >= 0 && cur.sel < int(g_webLinks.size()) && g_webLinks[std::size_t(cur.sel)].slider;
 -		const int   bottom = onSlider ? Prompts(c, { { "←→", Tr("调整数量") }, { "Enter", Tr("确认") }, { Tr("退格"), Tr("返回") } }) :
-+		const int   bottom = powerPage ? Prompts(c, { { "↑↓", "Select" }, { "←→", "- / +" }, { "Enter", "Refresh" }, { Tr("退格"), Tr("返回") } }) : local && !onSlider ? Prompts(c, { { "Enter", Tr("打开") }, { Tr("退格"), Tr("返回") } }) : onSlider ? Prompts(c, { { "←→", Tr("调整数量") }, { "Enter", Tr("确认") }, { Tr("退格"), Tr("返回") } }) :
++		const int   bottom = mapPage ? Prompts(c, { { "↑↓", "Target" }, { "←→", "Rotate" }, { "Enter", "Cruise" }, { Tr("退格"), Tr("返回") } }) : powerPage ? Prompts(c, { { "↑↓", "Select" }, { "←→", "- / +" }, { "Enter", "Refresh" }, { Tr("退格"), Tr("返回") } }) : local && !onSlider ? Prompts(c, { { "Enter", Tr("打开") }, { Tr("退格"), Tr("返回") } }) : onSlider ? Prompts(c, { { "←→", Tr("调整数量") }, { "Enter", Tr("确认") }, { Tr("退格"), Tr("返回") } }) :
  		                                Prompts(c, { { "→", fav ? Tr("取消收藏") : Tr("收藏") }, { "Enter", Tr("打开") }, { Tr("退格"), Tr("返回") } });
  		const float tf = std::max(18.0f, H * 0.062f);
  		int         y = Header(c, a_y, Fit(WebTitle(cur), tf, c.w - 2 * pad - int(tf * 1.2f)).c_str());
-@@ -3022,18 +3037,18 @@ namespace
+@@ -3022,18 +3138,18 @@ namespace
  				if (ch == ':') ch = '/';
  			}
  		}
@@ -682,7 +790,7 @@ index f845d6b..6fa94d5 100644
  			if (HasIcon(0xE871)) Icon(c, c.w / 2, top + int(H * 0.12f), 0xE871, H * 0.08f, kDim);
  			TextCentered(c, c.w / 2, top + int(H * 0.2f), Tr("无法连接到星网"), std::max(16.0f, H * 0.05f), kText);
  			int ly = top + int(H * 0.28f);
-@@ -3048,10 +3063,10 @@ namespace
+@@ -3048,10 +3164,10 @@ namespace
  		auto addLive = [&](const std::string& a_id) {
  			const auto it = g_webLive.find(a_id);
  			if (it == g_webLive.end()) {
@@ -695,7 +803,15 @@ index f845d6b..6fa94d5 100644
  			blocks.insert(blocks.end(), it->second.begin(), it->second.end());
  		};
  		if (!cur.page.empty() && cur.page[0] == '@') {
-@@ -3102,6 +3117,20 @@ namespace
+@@ -3065,6 +3181,7 @@ namespace
+ 			blocks.push_back(Web::Heading("404"));
+ 			blocks.push_back(Web::Paragraph(Tr("页面不存在。")));
+ 		}
++		if (mapPage && DrawCaptainSystemMap(c,cur,blocks,top,limit)) return;
+ 		// one sponsored link per page, at the end
+ 		if (ShowsAds(cur) && blocks.size() >= 2) {
+ 			const auto& ad = Web::Ads()[AdFor(key)];
+@@ -3102,6 +3219,20 @@ namespace
  				it.h = int(f * 1.5f) + int(f * 1.3f) * int(it.sub.size()) + (b.fraction >= 0 ? barH + int(f * 0.4f) : 0) + int(f * 0.35f);
  				break;
  			}
@@ -716,7 +832,7 @@ index f845d6b..6fa94d5 100644
  			case Web::Kind::kLink:
  			case Web::Kind::kAd: {
  				it.link = int(g_webLinks.size());
-@@ -3157,6 +3186,24 @@ namespace
+@@ -3157,6 +3288,24 @@ namespace
  		const int maxScroll = std::max(0, cy - g_webViewH);
  		cur.scroll = std::clamp(cur.scroll, 0, maxScroll);
  		if (cur.sel >= int(g_webLinks.size())) cur.sel = -1;
@@ -741,7 +857,7 @@ index f845d6b..6fa94d5 100644
  		// selection box over the selected link
  		FRect box{ -1, -1, 0, 0 };
  		if (cur.sel >= 0) {
-@@ -3170,7 +3217,7 @@ namespace
+@@ -3170,7 +3319,7 @@ namespace
  		const int saveY0 = c.clipY0, saveY1 = c.clipY1;
  		c.clipY0 = top;
  		c.clipY1 = limit;
@@ -750,7 +866,7 @@ index f845d6b..6fa94d5 100644
  			Rect(c, int(std::lround(box.x)), int(std::lround(box.y)), int(std::lround(box.w)), int(std::lround(box.h)), kSelBg);
  		}
  		for (std::size_t i = 0; i < items.size(); ++i) {
-@@ -3223,6 +3270,50 @@ namespace
+@@ -3223,6 +3372,50 @@ namespace
  				Rect(c, pad, iy + it.h - int(f * 0.2f), c.w - 2 * pad, 1, kLine, 0.5f);
  				break;
  			}
@@ -801,7 +917,7 @@ index f845d6b..6fa94d5 100644
  			case Web::Kind::kLink:
  			case Web::Kind::kAd: {
  				const auto& l = g_webLinks[std::size_t(it.link)];
-@@ -3650,11 +3741,11 @@ namespace Ui
+@@ -3650,11 +3843,11 @@ namespace Ui
  			st.openedApp = kAppCharge;
  			st.chargeStep = 0;
  		}
@@ -818,7 +934,7 @@ index f845d6b..6fa94d5 100644
  			st.page = kHome;
  			a_key = Key::kEnter;
  		}
-@@ -3709,11 +3800,27 @@ namespace Ui
+@@ -3709,11 +3902,27 @@ namespace Ui
  				}
  				if (st.page == kWebPage) {
  					g_webCur = {};
@@ -846,7 +962,7 @@ index f845d6b..6fa94d5 100644
  				}
  				break;
  			default: return Action::kNone;
-@@ -4066,10 +4173,24 @@ namespace Ui
+@@ -4066,10 +4275,24 @@ namespace Ui
  			auto&       w = g_webCur;
  			const auto& sites = Web::Sites();
  			auto        go = [&](WebLoc a_to) {
@@ -863,7 +979,7 @@ index f845d6b..6fa94d5 100644
 +					g_webLinks.clear();
 +				}
  				if (Online()) g_webVisited.insert(WebKey(w));
-+				if (CaptainLocal(w) && w.page == "@cc:power-read") {
++				if (CaptainLocal(w) && (w.page == "@cc:power-read" || w.page == "@cc:system-map")) {
 +					g_webLive.erase(w.page); // never use a stale power snapshot on entry
 +					g_webDrawnKey.clear();
 +					g_webLinks.clear();
@@ -871,7 +987,7 @@ index f845d6b..6fa94d5 100644
  				g_sel.page = -1;
  				webMove = 1;
  				// recent pages (newest first, one entry per page)
-@@ -4305,6 +4426,7 @@ namespace Ui
+@@ -4305,6 +4528,7 @@ namespace Ui
  					w.scroll = std::max(0, w.scroll - step);
  					if (w.sel >= 0 && g_webLinks[std::size_t(w.sel)].y + g_webLinks[std::size_t(w.sel)].h > w.scroll + view) w.sel = -1;
  				} else if (w.sel >= 0) {
@@ -879,7 +995,7 @@ index f845d6b..6fa94d5 100644
  					w.sel = -1;
  				} else {
  					return Action::kNone;
-@@ -4312,6 +4434,11 @@ namespace Ui
+@@ -4312,6 +4536,11 @@ namespace Ui
  				break;
  			}
  			case Key::kEnter: {
@@ -891,7 +1007,7 @@ index f845d6b..6fa94d5 100644
  				if (w.sel < 0 || w.sel >= nl) return Action::kNone;
  				const auto& link = g_webLinks[std::size_t(w.sel)];
  				if (keyboard(link.target)) {  // a search box: the on-screen keyboard
-@@ -4324,11 +4451,21 @@ namespace Ui
+@@ -4324,11 +4553,25 @@ namespace Ui
  					return Action::kNone;
  				}
  				if (!to.page.empty() && to.page[0] == '@') to.title = link.label;
@@ -902,6 +1018,10 @@ index f845d6b..6fa94d5 100644
  			}
  			case Key::kLeft:
  			case Key::kRight: {
++				if (st.openedApp == kAppCaptain && CaptainLocal(w) && w.page == "@cc:system-map") {
++					w.captainMapYaw = std::fmod(w.captainMapYaw + (a_key == Key::kRight ? 0.20f : -0.20f),6.28318530718f);
++					break;
++				}
 +				if (st.openedApp == kAppCaptain && CaptainLocal(w) && w.page == "@cc:power-read") {
 +					if (!g_captainCommand.empty() || w.sel < 0 || w.sel >= nl) return Action::kNone;
 +					const auto& l = g_webLinks[std::size_t(w.sel)];
@@ -913,7 +1033,7 @@ index f845d6b..6fa94d5 100644
  				if (w.sel >= 0 && w.sel < nl && g_webLinks[std::size_t(w.sel)].slider) {  // a number picker
  					const auto& l = g_webLinks[std::size_t(w.sel)];
  					const auto  now = std::chrono::steady_clock::now();
-@@ -4343,7 +4480,7 @@ namespace Ui
+@@ -4343,7 +4586,7 @@ namespace Ui
  					if (g_webSliders.size() > 200) g_webSliders.erase(g_webSliders.begin());
  					break;
  				}
@@ -922,7 +1042,7 @@ index f845d6b..6fa94d5 100644
  				// Right: add to / remove from the favourites
  				const auto key = WebKey(w);
  				const auto it = std::find_if(g_webFavs.begin(), g_webFavs.end(), [&](const WebFav& a_f) { return WebKey(a_f.loc) == key; });
-@@ -4362,12 +4499,14 @@ namespace Ui
+@@ -4362,12 +4605,14 @@ namespace Ui
  				break;
  			}
  			case Key::kBack: {
@@ -937,7 +1057,7 @@ index f845d6b..6fa94d5 100644
  				}
  				g_sel.page = -1;
  				webMove = -1;
-@@ -4445,6 +4584,31 @@ namespace Ui
+@@ -4445,6 +4690,31 @@ namespace Ui
  		g_state.page = g_battery <= 0 ? kChargePage : kHome;
  		g_state.openedApp = g_battery <= 0 ? int(kAppCharge) : g_state.openedApp;
  		g_state.chargeStep = 0;
@@ -969,7 +1089,7 @@ index f845d6b..6fa94d5 100644
  		g_camOpen = false;
  		g_signal = -1;  // measured again by the game thread (the player may have moved since)
  		g_anim.kind = Anim::kNone;
-@@ -4625,12 +4789,43 @@ namespace Ui
+@@ -4625,12 +4895,43 @@ namespace Ui
  	std::vector<std::string> WantsWeb()
  	{
  		std::lock_guard lk(g_lock);
