@@ -1,14 +1,46 @@
+diff --git a/plugin/src/captain_families.h b/plugin/src/captain_families.h
+new file mode 100644
+index 0000000..24b0f2a
+--- /dev/null
++++ b/plugin/src/captain_families.h
+@@ -0,0 +1,25 @@
++#pragma once
++#include <vector>
++#include <algorithm>
++namespace CaptainFamilies {
++// Flatten descendants of each root, parent first, sorted by authored ordinal.
++inline std::vector<std::vector<int>> Build(const std::vector<int>& roots,const std::vector<std::vector<int>>& children) {
++ std::vector<std::vector<int>> families; std::vector<bool> seen(children.size(),false);
++ const auto walk=[&](auto&& self,int i,std::vector<int>& group)->void {
++  if(i<0 || static_cast<std::size_t>(i)>=seen.size() || seen[i]) return;
++  seen[i]=true; group.push_back(i); for(int k:children[i]) self(self,k,group);
++ };
++ for(int i:roots) { std::vector<int> g; walk(walk,i,g); if(!g.empty()) families.push_back(std::move(g)); }
++ // Unclassified bodies are independent selectable entries, not invented moons.
++ for(std::size_t i=0;i<seen.size();++i) if(!seen[i]) { std::vector<int> g; walk(walk,int(i),g); if(!g.empty()) families.push_back(std::move(g)); }
++ return families;
++}
++inline int Step(const std::vector<std::vector<int>>& groups,int selected,int direction,bool major) {
++ if(groups.empty()) return selected;
++ int f=0,m=0; bool found=false;
++ for(int i=0;i<int(groups.size())&&!found;++i) for(int j=0;j<int(groups[i].size());++j) if(groups[i][j]==selected) { f=i;m=j;found=true;break; }
++ if(!found) return groups.front().front();
++ if(major) { const int n=int(groups.size()); return groups[(f+direction+n)%n].front(); }
++ const int n=int(groups[f].size()); return groups[f][(m+direction+n)%n];
++}
++}
 diff --git a/plugin/src/captain_orbits.h b/plugin/src/captain_orbits.h
 new file mode 100644
-index 0000000..adf2497
+index 0000000..ebec44b
 --- /dev/null
 +++ b/plugin/src/captain_orbits.h
-@@ -0,0 +1,80 @@
+@@ -0,0 +1,105 @@
 +#pragma once
 +// Read-only PNDT hierarchy reader for the base master. No engine pointers or hooks.
 +#include <array>
 +#include <cstdint>
 +#include <cstring>
++#include <cmath>
 +#include <filesystem>
 +#include <fstream>
 +#include <map>
@@ -20,6 +52,22 @@ index 0000000..adf2497
 +	struct Body { std::uint32_t system, parent, ordinal; };
 +	using Index = std::map<std::uint32_t, Body>;
 +	inline std::uint32_t U32(const unsigned char* p) { return std::uint32_t(p[0]) | (std::uint32_t(p[1]) << 8) | (std::uint32_t(p[2]) << 16) | (std::uint32_t(p[3]) << 24); }
++	struct Star { float x=0,y=0,z=0; std::uint32_t system=0; };
++	using Stars = std::map<std::uint32_t, Star>;
++	inline bool ParseStar(const std::vector<unsigned char>& b, Star& out) {
++		std::size_t p=0; std::uint32_t ext=0; bool extended=false, pos=false, sys=false;
++		while(p+6<=b.size()) {
++			const auto* h=b.data()+p; std::uint32_t n=std::uint32_t(h[4])|(std::uint32_t(h[5])<<8); p+=6;
++			if(extended) { n=ext; extended=false; }
++			if(n>b.size()-p) return false;
++			if(std::memcmp(h,"XXXX",4)==0) { if(n!=4) return false; ext=U32(b.data()+p); extended=true; }
++			else if(std::memcmp(h,"BNAM",4)==0 && n==12) { if(pos) return false; std::memcpy(&out.x,b.data()+p,4); std::memcpy(&out.y,b.data()+p+4,4); std::memcpy(&out.z,b.data()+p+8,4); pos=true; }
++			else if(std::memcmp(h,"DNAM",4)==0 && n==4) { if(sys) return false; out.system=U32(b.data()+p); sys=true; }
++			p+=n;
++		}
++		return pos && sys && !extended && p==b.size() && std::isfinite(out.x) && std::isfinite(out.y) && std::isfinite(out.z);
++	}
++	inline double LightYears(const Star& a,const Star& b) { const double x=double(a.x)-b.x,y=double(a.y)-b.y,z=double(a.z)-b.z; return 3.2615638*std::sqrt(x*x+y*y+z*z); }
 +	inline bool Tag(const unsigned char* p, const char* s) { return std::memcmp(p,s,4)==0; }
 +	inline bool Parse(const std::vector<unsigned char>& b, Body& out)
 +	{
@@ -41,7 +89,7 @@ index 0000000..adf2497
 +		// Sol legitimately uses numeric system ID zero. Ordinal zero is not a planet.
 +		return found && !hasExtended && p==b.size() && out.ordinal>0 && out.ordinal<65536 && out.parent<65536 && out.parent!=out.ordinal;
 +	}
-+	inline bool Walk(std::ifstream& f, std::uint64_t pos, std::uint64_t end, bool inPlanets, unsigned depth, Index& out)
++	inline bool Walk(std::ifstream& f, std::uint64_t pos, std::uint64_t end, bool inPlanets, unsigned depth, Index& out, Stars* stars=nullptr)
 +	{
 +		if(depth>16) return false;
 +		while(pos<end) {
@@ -53,9 +101,9 @@ index 0000000..adf2497
 +			const bool group=Tag(h.data(),"GRUP");
 +			const std::uint64_t span=group?size:std::uint64_t(size)+24;
 +			if(span<24 || span>end-pos) return false;
-+			if(group && (inPlanets || Tag(h.data()+8,"PNDT"))) {
-+				if(!Walk(f,pos+24,pos+span,true,depth+1,out)) return false;
-+			} else if(inPlanets && Tag(h.data(),"PNDT") && size<=32u*1024u*1024u) {
++			if(group && (inPlanets || Tag(h.data()+8,stars?"STDT":"PNDT"))) {
++				if(!Walk(f,pos+24,pos+span,true,depth+1,out,stars)) return false;
++			} else if(inPlanets && Tag(h.data(),stars?"STDT":"PNDT") && size<=32u*1024u*1024u) {
 +				const auto flags=U32(h.data()+8), id=U32(h.data()+12);
 +				if(!(flags&0x20u) && id && (id>>24)==0) {
 +					std::vector<unsigned char> data(size);
@@ -68,7 +116,8 @@ index 0000000..adf2497
 +						if(uncompress(raw.data(),&len,data.data()+4,uLong(size-4))!=Z_OK || len!=rawSize) { pos+=span; continue; }
 +						data.swap(raw);
 +					}
-+					Body b{}; if(Parse(data,b)) out[id]=b;
++					if(stars) { Star b{}; if(ParseStar(data,b)) (*stars)[id]=b; }
++					else { Body b{}; if(Parse(data,b)) out[id]=b; }
 +				}
 +			}
 +			pos+=span;
@@ -81,6 +130,13 @@ index 0000000..adf2497
 +		if(!f) return out;
 +		const auto end=f.tellg(); if(end<24) return out;
 +		if(!Walk(f,0,static_cast<std::uint64_t>(end),false,0,out)) out.clear();
++		return out;
++	}
++	inline Stars LoadStars(const std::filesystem::path& path) {
++		std::ifstream f(path,std::ios::binary|std::ios::ate); Stars out; Index unused;
++		if(!f) return out;
++		const auto end=f.tellg(); if(end<24) return out;
++		if(!Walk(f,0,static_cast<std::uint64_t>(end),false,0,unused,&out)) out.clear();
 +		return out;
 +	}
 +}
@@ -97,7 +153,7 @@ index 991f3d4..064faa9 100644
  			{ "飞船中继", "Ship relay" },
  			{ "城市网络", "City network" },
 diff --git a/plugin/src/main.cpp b/plugin/src/main.cpp
-index 376e2bd..5fcacb2 100644
+index 376e2bd..68ddf63 100644
 --- a/plugin/src/main.cpp
 +++ b/plugin/src/main.cpp
 @@ -342,6 +342,11 @@ namespace
@@ -121,10 +177,11 @@ index 376e2bd..5fcacb2 100644
  
  	constexpr float kMusicDuck = 0.10f;  // music volume factor during dialogue
  
-@@ -747,6 +752,49 @@ namespace
+@@ -747,6 +752,50 @@ namespace
  	// SolNet live pages: "@news", "@story:<quest form ID hex>", "@here", "@ship", "@me"
  	std::vector<Web::Block> LivePage(const std::string& a_id)
  	{
++		if (a_id == "@cc:ftl-list") return Stats::CaptainFtlList();
 +		if (a_id == "@cc:cruise-list" || a_id == "@cc:system-map") {
 +			if (GameMenuOpen()) return {Web::Paragraph("Close the game menu and retry.")};
 +			return Stats::CaptainCruiseList(a_id == "@cc:system-map");
@@ -155,10 +212,10 @@ index 376e2bd..5fcacb2 100644
 +			g_steps.push_back({std::chrono::steady_clock::now()+std::chrono::milliseconds(2500), kStepCaptainCruise});
 +			return {Web::Paragraph("Cruise request queued.")};
 +		}
-+		if (a_id == "@cc:jump-sol" || a_id == "@cc:jump-alpha") {
++		if (a_id == "@cc:jump-sol" || a_id == "@cc:jump-alpha" || a_id.rfind("@cc:jump-to:",0)==0) {
 +			if (!Ui::TakeCaptainCommand(a_id)) return {Web::Paragraph("No fresh command. Return to FTL and select a system again."), Web::Link("Back to FTL", "ftl")};
 +			if (GameMenuOpen() || !g_steps.empty()) return {Web::Paragraph("Another action is active. Retry from FTL."), Web::Link("Back to FTL", "ftl")};
-+			const std::uint32_t dest = a_id == "@cc:jump-sol" ? 0x5E5CB : 0x5E60A;
++			const std::uint32_t dest = a_id == "@cc:jump-sol" ? 0x5E5CB : a_id == "@cc:jump-alpha" ? 0x5E60A : std::uint32_t(std::strtoul(a_id.c_str()+12,nullptr,16));
 +			std::uint32_t ship = 0, origin = 0;
 +			const auto error = Stats::CaptainCheckJump(dest, ship, origin);
 +			if (!error.empty()) return {Web::Paragraph(error), Web::Link("Back to FTL", "ftl")};
@@ -171,7 +228,7 @@ index 376e2bd..5fcacb2 100644
  		if (a_id == "@ssnn") return Stats::News({});
  		if (a_id.rfind("@ssnnlist:", 0) == 0) return Stats::News(a_id.substr(10));
  		if (a_id.rfind("@ssnn:", 0) == 0) return Stats::NewsStory(std::uint32_t(std::strtoul(a_id.c_str() + 6, nullptr, 16)));
-@@ -918,11 +966,33 @@ namespace
+@@ -918,11 +967,33 @@ namespace
  			g_padNavHold = false;
  		}
  
@@ -207,7 +264,7 @@ index 376e2bd..5fcacb2 100644
  			};
  			for (std::size_t i = 0; i < std::size(nav); ++i) {
  				if (KeyEdge(nav[i].first, g_navDown[i]) && !menu) {
-@@ -930,20 +1000,7 @@ namespace
+@@ -930,20 +1001,7 @@ namespace
  					Navigate(nav[i].second);
  				}
  			}
@@ -229,7 +286,7 @@ index 376e2bd..5fcacb2 100644
  			if (!g_padNavHold) {
  				constexpr std::pair<std::uint32_t, Ui::Key> padNav[] = {
  					{ Gamepad::kUp, Ui::Key::kUp }, { Gamepad::kDown, Ui::Key::kDown }, { Gamepad::kLeft, Ui::Key::kLeft },
-@@ -1027,7 +1084,25 @@ namespace
+@@ -1027,7 +1085,25 @@ namespace
  		if (!g_steps.empty() && std::chrono::steady_clock::now() >= g_steps.front().at) {
  			const auto b = g_steps.front().binding;
  			g_steps.pop_front();
@@ -256,7 +313,7 @@ index 376e2bd..5fcacb2 100644
  				OpenPhotoMode();
  			} else if (b == kStepAcceptMission) {
  				if (Quests::AcceptMission(g_acceptQuest)) {
-@@ -1124,13 +1199,13 @@ namespace
+@@ -1124,13 +1200,13 @@ namespace
  			}
  			for (const auto& id : ids) {
  				auto [it, added] = nextWeb.try_emplace(id, now);
@@ -272,8 +329,16 @@ index 376e2bd..5fcacb2 100644
  				                  id.rfind("@list:", 0) == 0 || id.rfind("@unlist:", 0) == 0 || id.rfind("@paybounty:", 0) == 0;
  				// pages that hand out pay tokens keep them for a while
  				const bool order = id.rfind("@buy:", 0) == 0 || id.rfind("@sellitem:", 0) == 0 || id == "@bounty" || id == "@sell" || id.rfind("@sell:", 0) == 0;
+@@ -1256,6 +1332,7 @@ namespace
+ 			if (gameHours >= 0 && hours > gameHours && hours - gameHours < 0.05) Battery::Standby(hours - gameHours, Ui::GetSettings().battery);
+ 			gameHours = hours;
+ 			Stats::BankTick(silent);  // SolNet bank ledger
++			if(!menu && !silent) Stats::CaptainObserveVisit();
+ 			Stats::FeedTick(silent);  // Crewline
+ 			Stats::MarketTick();      // second-hand market sales
+ 			if (g_acceptWatch) {
 diff --git a/plugin/src/stats.cpp b/plugin/src/stats.cpp
-index 13caedd..e956a29 100644
+index 13caedd..a6d00b6 100644
 --- a/plugin/src/stats.cpp
 +++ b/plugin/src/stats.cpp
 @@ -17,6 +17,7 @@
@@ -306,7 +371,7 @@ index 13caedd..e956a29 100644
  namespace
  {
  	constexpr REL::ID kGetValue{ 118329 };
-@@ -753,6 +769,370 @@ namespace Stats
+@@ -753,6 +769,497 @@ namespace Stats
  		return out;
  	}
  
@@ -368,6 +433,23 @@ index 13caedd..e956a29 100644
 +		reinterpret_cast<Fn>(REL::ID(1015263).address())(&body, ship);
 +		return CaptainStarOf(body);
 +	}
++	static std::uint32_t CaptainCurrentBody(void* ship, std::uint32_t star)
++	{
++		if(!CaptainRuntime()) return 0;
++		const auto valid=[&](std::uint32_t id) {
++			const auto* f=id?RE::TESForm::LookupByID(id):nullptr;
++			return f && At<std::uint8_t>(f,0x2E)==0xBA && (!star || CaptainStarOf(id)==star);
++		};
++		auto* p=Player();
++		if(!p || !At<void*>(p,0xB0)) return 0;
++		// Use the original phone's tested GetCurrentPlanet binding. In open space it may return null.
++		if(ship) { const auto id=FormID(PlanetOf(ship)); if(valid(id)) return id; }
++		const auto id=FormID(PlanetOf(p)); if(valid(id)) return id;
++		// Planet manager is used by the stock phone's GPS. Never accept another system's stale ID.
++		std::uint32_t managed=0;
++		if(ship && star && CaptainReadAt(reinterpret_cast<const void*>(kPlanetManager.address()),0x80,managed) && valid(managed)) return managed;
++		return 0;
++	}
 +	static std::string CaptainFormName(std::uint32_t id)
 +	{
 +		if (!id) return "Unavailable";
@@ -375,6 +457,43 @@ index 13caedd..e956a29 100644
 +		if (!name.empty()) return name;
 +		char text[20]; std::snprintf(text, sizeof(text), "%08X", id);
 +		return text;
++	}
++	static const CaptainOrbits::Index& CaptainBodyIndex() {
++		static const auto index=CaptainOrbits::Load(L"Data\\Starfield.esm"); return index;
++	}
++	static const CaptainOrbits::Stars& CaptainStarIndex() {
++		static const auto index=CaptainOrbits::LoadStars(L"Data\\Starfield.esm"); return index;
++	}
++	static bool CaptainValidStar(std::uint32_t id) {
++		const auto* f=id?RE::TESForm::LookupByID(id):nullptr;
++		return f && At<std::uint8_t>(f,0x2E)==0xBF;
++	}
++	struct CaptainVisit { std::uint32_t star; std::string name; };
++	static std::vector<CaptainVisit> captainVisits;
++	static std::filesystem::path captainVisitDir;
++	static std::uint32_t captainCandidate=0;
++	static unsigned captainSamples=0;
++	static void CaptainRemember(std::uint32_t id,const std::string& name) {
++		std::erase_if(captainVisits,[&](const auto& v){return v.star==id;});
++		captainVisits.insert(captainVisits.begin(),{id,name});
++		if(captainVisits.size()>1024) captainVisits.resize(1024);
++	}
++	static bool CaptainOpenHistory() {
++		const auto dir=CharacterDir(); if(dir.empty()) return false;
++		if(dir==captainVisitDir) return true;
++		captainVisitDir=dir; captainVisits.clear(); captainCandidate=0; captainSamples=0;
++		std::ifstream in(dir/L"captain_visits.tsv"); std::string line;
++		while(std::getline(in,line)) {
++			const auto sep=line.find('\t'); if(sep!=8) continue;
++			char* end=nullptr; const auto text=line.substr(0,sep); const auto id=std::strtoul(text.c_str(),&end,16);
++			const auto name=line.substr(sep+1);
++			if(end && *end=='\0' && id && CaptainValidStar(std::uint32_t(id)) && CaptainFormName(std::uint32_t(id))==name) CaptainRemember(std::uint32_t(id),name);
++		}
++		return true;
++	}
++	static std::uint32_t CaptainObservedStar(void* ship) {
++		if(ship) return CaptainStar(ship);
++		return CaptainStarOf(CaptainCurrentBody(nullptr,0));
 +	}
 +	// The native SpaceshipReference.GetPartPower (RVA 1F20D50 / 1F2F9C0) acquires this
 +	// two-pointer record, then reads +64 from its power component. Mirror the native release.
@@ -453,6 +572,23 @@ index 13caedd..e956a29 100644
 +		using Lookup = RE::TESForm* (*)(const RE::BSFixedString*);
 +		const auto* calc = reinterpret_cast<Lookup>(REL::ID(47403).address())(&calcName);
 +		return calc && At<std::uint8_t>(calc, 0x2E) == 0x6D && Value(ship, 0x0000821D) == 0.0f && Value(ship, calc->GetFormID()) == 0.0f;
++	}
++	void CaptainObserveVisit()
++	{
++		if(!CaptainRuntime() || !CaptainOpenHistory()) return;
++		auto* ship=CaptainAboard(); const auto star=CaptainObservedStar(ship);
++		if(!CaptainValidStar(star)) { captainCandidate=0; captainSamples=0; return; }
++		if(!captainVisits.empty() && captainVisits.front().star==star) { captainCandidate=0; captainSamples=0; return; }
++		// Confirm arrival twice on the settled ship before recording a new system. Never record a selected route.
++		if(ship && !CaptainIdle(ship)) { captainCandidate=0; captainSamples=0; return; }
++		if(captainCandidate!=star) { captainCandidate=star; captainSamples=1; return; }
++		if(++captainSamples<2) return;
++		const auto name=CaptainFormName(star);
++		CaptainRemember(star,name); captainCandidate=0; captainSamples=0;
++		char hex[16]; std::snprintf(hex,sizeof(hex),"%08X",star);
++		std::ofstream out(captainVisitDir/L"captain_visits.tsv",std::ios::app);
++		if(out) out<<hex<<'\t'<<name<<'\n';
++		REX::INFO("captain: visited system {:08X} {} persisted={}",star,name,bool(out));
 +	}
 +	static int CaptainReserve(CaptainRecord& record)
 +	{
@@ -566,8 +702,9 @@ index 13caedd..e956a29 100644
 +	{
 +		REX::INFO("captain: local destination discovery begin");
 +		auto* ship = CaptainAboard();
-+		const auto star = CaptainStar(ship);
++		const auto star = systemMap ? CaptainObservedStar(ship) : CaptainStar(ship);
 +		if (!star) return {Web::Paragraph("Current system unavailable."), Web::Link("Back to cruise", "cruise")};
++		const auto currentBody=systemMap?CaptainCurrentBody(ship,star):0;
 +		// Copy planet IDs under the same form-map read lock used by the stock phone.
 +		// Resolve galaxy membership only AFTER releasing the lock (native calls can lock the map).
 +		std::vector<std::uint32_t> ids;
@@ -593,9 +730,9 @@ index 13caedd..e956a29 100644
 +		// Only the visual map reads the base master. Ordinary cruise remains unchanged.
 +		const CaptainOrbits::Index* orbits = nullptr;
 +		if (systemMap) {
-+			static const auto index = CaptainOrbits::Load(L"Data\\Starfield.esm");
-+			orbits = &index;
-+			REX::INFO("captain: base PNDT hierarchy records={}", index.size());
++			orbits = &CaptainBodyIndex();
++			REX::INFO("captain: base PNDT hierarchy records={} current body={:08X}", orbits->size(),currentBody);
++			if(currentBody) { char hex[16]; std::snprintf(hex,sizeof(hex),"%08X",currentBody); out.push_back(Web::Pair("Current body target",std::string("@cc:cruise-go:")+hex)); }
 +		}
 +		for (const auto& [name, id] : bodies) {
 +			char hex[16]; std::snprintf(hex,sizeof(hex),"%08X",id);
@@ -625,7 +762,55 @@ index 13caedd..e956a29 100644
 +		out.push_back(Web::Link("Back to cruise", "cruise"));
 +		return out;
 +	}
-+	// Direct route test: known one-hop system/body pairs captured from the working native map jumps.
++	// Generalize the already tested one-hop route descriptor. Keep the two original targets as a fallback.
++	static bool CaptainStarterPair(std::uint32_t origin,std::uint32_t dest) {
++		return (origin==0x5E60A && dest==0x5E5CB) || (origin==0x5E5CB && dest==0x5E60A);
++	}
++	static double CaptainJumpDistance(std::uint32_t origin,std::uint32_t dest) {
++		const auto& stars=CaptainStarIndex();
++		const auto a=stars.find(origin), b=stars.find(dest), sol=stars.find(0x5E5CB), alpha=stars.find(0x5E60A);
++		// xEdit STDT BNAM is parsecs. Cross-check against the known Sol/Alpha separation.
++		if(a==stars.end() || b==stars.end() || sol==stars.end() || alpha==stars.end()) return -1;
++		const auto check=CaptainOrbits::LightYears(sol->second,alpha->second);
++		if(check<3.0 || check>6.0) return -1;
++		return CaptainOrbits::LightYears(a->second,b->second);
++	}
++	static std::uint32_t CaptainArrivalBody(std::uint32_t dest) {
++		const auto valid=[&](std::uint32_t id){ const auto* f=RE::TESForm::LookupByID(id);return f && At<std::uint8_t>(f,0x2E)==0xBA && CaptainStarOf(id)==dest; };
++		if(dest==0x5E5CB && valid(0x3F59A)) return 0x3F59A;
++		if(dest==0x5E60A && valid(0x5E30E)) return 0x5E30E;
++		const auto& stars=CaptainStarIndex(); const auto it=stars.find(dest); if(it==stars.end()) return 0;
++		std::uint32_t best=0, ordinal=0xffffffffu;
++		for(const auto& [id,b]:CaptainBodyIndex()) if(b.system==it->second.system && b.parent==0 && b.ordinal<ordinal && valid(id)) {best=id;ordinal=b.ordinal;}
++		return best;
++	}
++	std::vector<Web::Block> CaptainFtlList()
++	{
++		if(!CaptainRuntime()) return {Web::Paragraph("Navigation unavailable on this runtime.")};
++		CaptainOpenHistory();
++		auto* ship=CaptainAboard();const auto origin=CaptainObservedStar(ship);
++		std::vector<Web::Block> out{Web::Pair("Current system",CaptainFormName(origin)),Web::Heading("Recently visited systems")};
++		const auto add=[&](std::uint32_t id,const std::string& name) {
++			if(id==origin || !CaptainValidStar(id)) return;
++			const auto d=CaptainJumpDistance(origin,id);
++			const bool supported=CaptainStarterPair(origin,id) || (d>0.0 && CaptainArrivalBody(id));
++			if(!supported) { out.push_back(Web::Pair(name,"Use starmap"));return; }
++			if(ship && !CaptainStarterPair(origin,id) && !(JumpRange(ship)>=d)) { out.push_back(Web::Pair(name,"Beyond jump range"));return; }
++			char hex[16];std::snprintf(hex,sizeof(hex),"%08X",id);
++			char distance[48]; std::snprintf(distance,sizeof(distance),"%.1f LY | Engage grav drive",d);
++			const std::string detail=d>0.0?std::string(distance):"Engage grav drive";
++			out.push_back(Web::Link(name,std::string("@cc:jump-to:")+hex,detail));
++		};
++		for(const auto& v:captainVisits) add(v.star,v.name);
++		bool heading=false;
++		for(const auto id:{0x5E5CBu,0x5E60Au}) if(id!=origin && std::none_of(captainVisits.begin(),captainVisits.end(),[&](const auto& v){return v.star==id;})) {
++			if(!heading) {out.push_back(Web::Heading("Starter destinations"));heading=true;} add(id,CaptainFormName(id));
++		}
++		if(captainVisits.empty()) out.push_back(Web::Note("Travel history starts with this update."));
++		out.push_back(Web::Note("Single-hop routes only. Destinations beyond range require the starmap."));
++		return out;
++	}
++	// Direct route request: original native route descriptor.
 +	// AlwaysRemote=1 is required so we never silently fall back to ordinary fast travel.
 +	std::string CaptainCheckJump(std::uint32_t dest, std::uint32_t& shipId, std::uint32_t& origin)
 +	{
@@ -633,7 +818,14 @@ index 13caedd..e956a29 100644
 +		auto* ship = CaptainAboard();
 +		if (!ship) return "Board your home ship in space.";
 +		shipId = FormID(ship); origin = CaptainStar(ship);
-+		if (!((origin == 0x5E60A && dest == 0x5E5CB) || (origin == 0x5E5CB && dest == 0x5E60A))) return "This test supports only Sol to Alpha Centauri and the reverse.";
++		if(!CaptainValidStar(origin) || !CaptainValidStar(dest) || origin==dest) return "Select a different valid star system.";
++		if(!CaptainStarterPair(origin,dest)) {
++			CaptainOpenHistory();
++			if(dest!=0x5E5CB && dest!=0x5E60A && std::none_of(captainVisits.begin(),captainVisits.end(),[&](const auto& v){return v.star==dest;})) return "Destination is not in your visit history.";
++			const double distance=CaptainJumpDistance(origin,dest); const float range=JumpRange(ship);
++			if(!(distance>0.0) || !std::isfinite(range) || distance>range) return "Single-hop distance unavailable or exceeds jump range. Use starmap.";
++			if(!CaptainArrivalBody(dest)) return "No verified destination body. Use starmap.";
++		}
 +		const auto rgj = GetModuleHandleW(L"RemoteGravJump.dll");
 +		using Status = std::uint32_t (*)();
 +		const auto status = rgj ? reinterpret_cast<Status>(GetProcAddress(rgj, "RGJ_GetStatus")) : nullptr;
@@ -648,7 +840,7 @@ index 13caedd..e956a29 100644
 +		if (!std::isfinite(calculating) || calculating != 0.0f) return "Grav calculation is not idle.";
 +		if (reinterpret_cast<bool (*)()>(REL::ID(1016812).address())()) return "Disengage cruise first.";
 +		if (CaptainGravPower(ship) < 1) return "Grav drive is not powered or power data unavailable.";
-+		if (!(JumpRange(ship) >= 5.0f) || !(Value(ship, kAvGravJumpFuel) > 0.0f)) return "Insufficient verified jump range or fuel capacity.";
++		if (!(JumpRange(ship) >= (CaptainStarterPair(origin,dest)?5.0f:CaptainJumpDistance(origin,dest))) || !(Value(ship, kAvGravJumpFuel) > 0.0f)) return "Insufficient verified jump range or fuel capacity.";
 +		return {};
 +	}
 +	std::string CaptainExecuteJump(std::uint32_t dest, std::uint32_t expectedShip, std::uint32_t expectedOrigin)
@@ -659,7 +851,7 @@ index 13caedd..e956a29 100644
 +		if (shipId != expectedShip || origin != expectedOrigin) return "Ship or system changed; request cancelled.";
 +		auto* ship = CaptainAboard();
 +		if (!ship || FormID(ship) != shipId) return "Ship unavailable.";
-+		const std::uint32_t body = dest == 0x5E5CB ? 0x3F59A : 0x5E30E;
++		const std::uint32_t body = CaptainArrivalBody(dest);
 +		const auto* target = RE::TESForm::LookupByID(body);
 +		if (!target || At<std::uint8_t>(target, 0x2E) != 0xBA || CaptainStarOf(body) != dest) return "Destination body could not be verified.";
 +		// 119842 consumes a count/capacity/pairs descriptor. 17E9FB0 copies the pair
@@ -678,10 +870,10 @@ index 13caedd..e956a29 100644
  
  	void Console(const std::string& a_line)
 diff --git a/plugin/src/stats.h b/plugin/src/stats.h
-index 419b596..eec7904 100644
+index 419b596..465beba 100644
 --- a/plugin/src/stats.h
 +++ b/plugin/src/stats.h
-@@ -18,6 +18,14 @@ namespace Stats
+@@ -18,6 +18,16 @@ namespace Stats
  	std::vector<Ui::InfoRow> Character();
  	std::vector<Ui::InfoRow> Ship();
  	std::vector<Ui::InfoRow> Location();
@@ -693,14 +885,24 @@ index 419b596..eec7904 100644
 +	std::string CaptainCheckJump(std::uint32_t dest, std::uint32_t& shipId, std::uint32_t& origin);
 +	std::string CaptainExecuteJump(std::uint32_t dest, std::uint32_t expectedShip, std::uint32_t expectedOrigin);
 +	std::vector<Web::Block> CaptainCruiseList(bool systemMap = false);
++	std::vector<Web::Block> CaptainFtlList();
++	void CaptainObserveVisit();
  
  	// player level (0 if the player is not ready); used for the level-up message
  	int PlayerLevel();
 diff --git a/plugin/src/ui.cpp b/plugin/src/ui.cpp
-index f845d6b..830bfa0 100644
+index f845d6b..03055f0 100644
 --- a/plugin/src/ui.cpp
 +++ b/plugin/src/ui.cpp
-@@ -409,6 +409,7 @@ namespace
+@@ -13,6 +13,7 @@
+ #include "gallery.h"
+ #include "music.h"
+ #include "web.h"
++#include "captain_families.h"
+ 
+ #define STB_TRUETYPE_IMPLEMENTATION
+ #if __has_include(<stb_truetype.h>)
+@@ -409,6 +410,7 @@ namespace
  		{ "星网", "网", 0xE909, 0.30f },    // World: radio and data
  		{ "设置", "设", 0xE713, 0.05f },    // Settings
  		{ "充电", "电", 0xE945, 0.05f },    // LightningBolt
@@ -708,7 +910,7 @@ index f845d6b..830bfa0 100644
  	};
  	// a new app without a drain fails to build
  	constexpr bool EveryAppDrains()
-@@ -434,6 +435,7 @@ namespace
+@@ -434,6 +436,7 @@ namespace
  		kAppWeb,
  		kAppSettings,
  		kAppCharge,
@@ -716,7 +918,7 @@ index f845d6b..830bfa0 100644
  	};
  
  	struct State
-@@ -520,7 +522,8 @@ namespace
+@@ -520,7 +523,8 @@ namespace
  		case kAppCamera: return kCameraPage;
  		case kAppGallery: return kGalleryPage;
  		case kAppMusic: return kMusicListPage;
@@ -726,12 +928,12 @@ index f845d6b..830bfa0 100644
  		case kAppSettings: return kSettingsPage;
  		case kAppCharge: return kChargePage;
  		default: return kPlaceholderPage;
-@@ -688,8 +691,12 @@ namespace
+@@ -688,8 +692,12 @@ namespace
  		std::string title;      // live pages: the label of the link that opened them
  		int         sel = -1;   // selected link (index in g_webLinks), -1 none
  		int         scroll = 0; // content pixels scrolled
 +		std::string powerFocus;  // restore selected component after a refreshed snapshot
-+		float captainMapYaw = 0.0f; // schematic viewing angle, independent of flight controls
++		std::vector<std::vector<int>> captainFamilies; // selection groups, rebuilt from live map
 +		bool captainInitialFocus = true;  // first actionable row once per newly opened Captain page
  	};
  	WebLoc                                         g_webCur;
@@ -739,7 +941,7 @@ index f845d6b..830bfa0 100644
  	std::vector<WebLoc>                            g_webBack;      // history
  	int                                            g_webBookmark = 0;
  	int                                            g_signal = -1;  // bars 0..4; -1 = not known yet (shown as full)
-@@ -705,6 +712,7 @@ namespace
+@@ -705,6 +713,7 @@ namespace
  		bool        slider = false;  // a number picker (Web::Kind::kSlider): Left / Right change it
  		int         lo = 0, hi = 0;  // its range
  		int         value = 0;       // the number it shows
@@ -747,7 +949,7 @@ index f845d6b..830bfa0 100644
  	};
  	std::vector<WebLinkPos> g_webLinks;
  	int                     g_webContentH = 0, g_webViewH = 1;
-@@ -2436,6 +2444,12 @@ namespace
+@@ -2436,6 +2445,12 @@ namespace
  		return it == pages.end() ? nullptr : &it->second;
  	}
  
@@ -760,7 +962,7 @@ index f845d6b..830bfa0 100644
  	// link target -> location: "page", "site:page", "site:" (home), "@live[:arg]" (same site)
  	bool WebResolve(const WebLoc& a_from, const std::string& a_target, WebLoc& a_to)
  	{
-@@ -2853,7 +2867,7 @@ namespace
+@@ -2853,7 +2868,7 @@ namespace
  		const auto& sites = Web::Sites();
  		if (a_loc.site < 0 || a_loc.site >= int(sites.size()) || Web::Ads().empty()) return false;
  		const auto& id = sites[std::size_t(a_loc.site)].id;
@@ -769,7 +971,7 @@ index f845d6b..830bfa0 100644
  		for (const char* p : { "@pay:", "@buy:", "@sellitem:", "@list:", "@unlist:", "@paybounty:", "@accept:", "@refresh:" }) {
  			if (a_loc.page.rfind(p, 0) == 0) return false;
  		}
-@@ -3001,6 +3015,161 @@ namespace
+@@ -3001,6 +3016,171 @@ namespace
  		}
  	}
  
@@ -794,10 +996,11 @@ index f845d6b..830bfa0 100644
 +
 +	bool DrawCaptainSystemMap(Canvas& c, WebLoc& cur, const std::vector<Web::Block>& blocks, int top, int limit)
 +	{
-+		std::string system;
++		std::string system, currentTarget;
 +		std::vector<const Web::Block*> bodies;
 +		for (const auto& b : blocks) {
 +			if (b.kind == Web::Kind::kPair && b.text.Get() == "Current system") system = b.value.Get();
++			if (b.kind == Web::Kind::kPair && b.text.Get() == "Current body target") currentTarget = b.value.Get();
 +			if (b.kind == Web::Kind::kLink && b.target.rfind("@cc:cruise-go:",0)==0) bodies.push_back(&b);
 +		}
 +		if (bodies.empty()) return false; // normal loading/error text and Back link
@@ -811,14 +1014,13 @@ index f845d6b..830bfa0 100644
 +		const float rx = std::min(float(width)*0.43f,float(mapH)*0.67f);
 +		constexpr float tau = 6.28318530718f;
 +		constexpr float tilt = 0.62f;
-+		constexpr Rgb cyan{132,220,246}, orbit{50,82,102}, deep{9,18,30};
++		constexpr Rgb cyan{132,220,246}, orange{255,152,55}, orbit{50,82,102}, deep{9,18,30};
 +		const int n = int(bodies.size());
 +		g_webLinks.clear();
 +		for (const auto* b : bodies) g_webLinks.push_back({0,1,b->target,b->text.Get()});
 +		g_webContentH = g_webViewH;
 +		cur.scroll = 0;
-+		if (cur.captainInitialFocus || cur.sel < 0 || cur.sel >= n) cur.sel = 0;
-+		cur.captainInitialFocus = false;
++		const bool initial = cur.captainInitialFocus || cur.sel < 0 || cur.sel >= n;
 +		g_sel.page = -1;
 +		Text(c,pad,top,Fit(system,f*1.14f,width).c_str(),f*1.14f,kText);
 +		Text(c,pad,top+int(f*1.22f),"ORBIT HIERARCHY / NOT TO SCALE",f*0.58f,kDim);
@@ -855,6 +1057,12 @@ index f845d6b..830bfa0 100644
 +		}
 +		std::sort(roots.begin(),roots.end(),byOrdinal);
 +		for(auto& kids:children) std::sort(kids.begin(),kids.end(),byOrdinal);
++		cur.captainFamilies=CaptainFamilies::Build(roots,children);
++		if(initial) {
++			cur.sel=cur.captainFamilies.empty()?0:cur.captainFamilies.front().front();
++			for(int i=0;i<n;++i) if(!currentTarget.empty() && bodies[std::size_t(i)]->target==currentTarget) { cur.sel=i;break; }
++		}
++		cur.captainInitialFocus=false;
 +		const float pr=std::clamp(rx/(roots.size()>12?24.0f:17.0f),3.0f,f*0.43f);
 +		const float outer=std::min(float(width)*0.37f,float(mapH)*0.57f);
 +		const float inner=outer*0.30f;
@@ -869,7 +1077,7 @@ index f845d6b..830bfa0 100644
 +		// Place each planet on its own star-centred ring, in GNAM ordinal order.
 +		for(std::size_t j=0;j<roots.size();++j) {
 +			const float r=inner+(outer-inner)*(roots.size()==1?0.65f:float(j)/float(roots.size()-1));
-+			const float a=0.65f+float(j)*2.39996323f+cur.captainMapYaw;
++			const float a=0.65f+float(j)*2.39996323f;
 +			const int i=roots[j];
 +			marks[std::size_t(i)]={i,cx+std::cos(a)*r,cy+std::sin(a)*r*tilt,pr};
 +			ellipse(cx,cy,r,tilt,orbit,0.85f);
@@ -886,7 +1094,7 @@ index f845d6b..830bfa0 100644
 +					const int i=kids[j];
 +					if(marks[std::size_t(i)].index>=0) continue;
 +					const float r=(centre.r+moonSpace*0.40f)+moonSpace*0.60f*float(j)/float(std::max<std::size_t>(1,kids.size()-1));
-+					const float a=0.8f+tau*float(j)/float(kids.size())+cur.captainMapYaw+float(p)*0.77f;
++					const float a=0.8f+tau*float(j)/float(kids.size())+float(p)*0.77f;
 +					const float mr=std::max(2.0f,centre.r*0.48f);
 +					marks[std::size_t(i)]={i,centre.x+std::cos(a)*r,centre.y+std::sin(a)*r*0.75f,mr};
 +					ellipse(centre.x,centre.y,r,0.75f,Rgb{88,119,135},0.55f);
@@ -917,13 +1125,17 @@ index f845d6b..830bfa0 100644
 +			CaptainSphere(c,m.x,m.y,m.r,col);
 +		}
 +		if(resolved && selectedParent.index>=0) Ring(c,selectedParent.x,selectedParent.y,selectedParent.r+3.0f,1.0f,Rgb{242,203,127});
-+		Ring(c,selected.x,selected.y,selected.r+4.0f,2.0f,cyan);
++		Ring(c,selected.x,selected.y,selected.r+5.0f,2.5f,orange);
 +		c.clipY0=saveY0; c.clipY1=saveY1;
 +		const int info=mapTop+mapH+int(f*0.35f);
 +		Text(c,pad,info,"SELECTED DESTINATION",f*0.60f,kDim);
-+		const auto index=std::to_string(cur.sel+1)+" / "+std::to_string(n);
++		std::string index;
++		for(std::size_t g=0;g<cur.captainFamilies.size();++g) {
++			const auto& family=cur.captainFamilies[g]; const auto it=std::find(family.begin(),family.end(),cur.sel);
++			if(it!=family.end()) { index=std::to_string(g+1)+"/"+std::to_string(cur.captainFamilies.size())+" | "+std::to_string(it-family.begin()+1)+"/"+std::to_string(family.size());break; }
++		}
 +		Text(c,c.w-pad-TextWidth(index.c_str(),f*0.70f),info,index.c_str(),f*0.70f,cyan);
-+		Text(c,pad,info+int(f*0.85f),Fit(g_webLinks[std::size_t(cur.sel)].label,f*1.08f,width).c_str(),f*1.08f,cyan);
++		Text(c,pad,info+int(f*0.85f),Fit(g_webLinks[std::size_t(cur.sel)].label,f*1.08f,width).c_str(),f*1.08f,orange);
 +		Text(c,pad,info+int(f*2.12f),(resolved ? (psel>=0 ? "Moon of " + bodies[std::size_t(psel)]->text.Get() : std::string("Orbits " + system)) : std::string("Orbit unclassified")).c_str(),f*0.70f,kText);
 +		return true;
 +	}
@@ -931,7 +1143,7 @@ index f845d6b..830bfa0 100644
  	void DrawWebSite(Canvas& c, const State&, int a_y)
  	{
  		const float H = float(c.h), W = float(c.w);
-@@ -3008,10 +3177,13 @@ namespace
+@@ -3008,10 +3188,13 @@ namespace
  		auto&       cur = g_webCur;
  		const auto& site = Web::Sites()[std::size_t(cur.site)];
  		const auto  key = WebKey(cur);
@@ -943,11 +1155,11 @@ index f845d6b..830bfa0 100644
  		// the selection from the last layout of this page: a slider takes Left / Right
  		const bool  onSlider = g_webDrawnKey == key && cur.sel >= 0 && cur.sel < int(g_webLinks.size()) && g_webLinks[std::size_t(cur.sel)].slider;
 -		const int   bottom = onSlider ? Prompts(c, { { "←→", Tr("调整数量") }, { "Enter", Tr("确认") }, { Tr("退格"), Tr("返回") } }) :
-+		const int   bottom = mapPage ? Prompts(c, { { "↑↓", "Target" }, { "←→", "Rotate" }, { "Enter", "Cruise" }, { Tr("退格"), Tr("返回") } }) : powerPage ? Prompts(c, { { "↑↓", "Select" }, { "←→", "- / +" }, { "Enter", "Refresh" }, { Tr("退格"), Tr("返回") } }) : local && !onSlider ? Prompts(c, { { "Enter", Tr("打开") }, { Tr("退格"), Tr("返回") } }) : onSlider ? Prompts(c, { { "←→", Tr("调整数量") }, { "Enter", Tr("确认") }, { Tr("退格"), Tr("返回") } }) :
++		const int   bottom = mapPage ? Prompts(c, { { "↑↓", "Family" }, { "←→", "Planet" }, { "Enter", "Cruise" }, { Tr("退格"), Tr("返回") } }) : powerPage ? Prompts(c, { { "↑↓", "Select" }, { "←→", "- / +" }, { "Enter", "Refresh" }, { Tr("退格"), Tr("返回") } }) : local && !onSlider ? Prompts(c, { { "Enter", Tr("打开") }, { Tr("退格"), Tr("返回") } }) : onSlider ? Prompts(c, { { "←→", Tr("调整数量") }, { "Enter", Tr("确认") }, { Tr("退格"), Tr("返回") } }) :
  		                                Prompts(c, { { "→", fav ? Tr("取消收藏") : Tr("收藏") }, { "Enter", Tr("打开") }, { Tr("退格"), Tr("返回") } });
  		const float tf = std::max(18.0f, H * 0.062f);
  		int         y = Header(c, a_y, Fit(WebTitle(cur), tf, c.w - 2 * pad - int(tf * 1.2f)).c_str());
-@@ -3022,18 +3194,18 @@ namespace
+@@ -3022,18 +3205,18 @@ namespace
  				if (ch == ':') ch = '/';
  			}
  		}
@@ -969,7 +1181,7 @@ index f845d6b..830bfa0 100644
  			if (HasIcon(0xE871)) Icon(c, c.w / 2, top + int(H * 0.12f), 0xE871, H * 0.08f, kDim);
  			TextCentered(c, c.w / 2, top + int(H * 0.2f), Tr("无法连接到星网"), std::max(16.0f, H * 0.05f), kText);
  			int ly = top + int(H * 0.28f);
-@@ -3048,10 +3220,10 @@ namespace
+@@ -3048,10 +3231,10 @@ namespace
  		auto addLive = [&](const std::string& a_id) {
  			const auto it = g_webLive.find(a_id);
  			if (it == g_webLive.end()) {
@@ -982,7 +1194,7 @@ index f845d6b..830bfa0 100644
  			blocks.insert(blocks.end(), it->second.begin(), it->second.end());
  		};
  		if (!cur.page.empty() && cur.page[0] == '@') {
-@@ -3065,6 +3237,7 @@ namespace
+@@ -3065,6 +3248,7 @@ namespace
  			blocks.push_back(Web::Heading("404"));
  			blocks.push_back(Web::Paragraph(Tr("页面不存在。")));
  		}
@@ -990,7 +1202,7 @@ index f845d6b..830bfa0 100644
  		// one sponsored link per page, at the end
  		if (ShowsAds(cur) && blocks.size() >= 2) {
  			const auto& ad = Web::Ads()[AdFor(key)];
-@@ -3102,6 +3275,20 @@ namespace
+@@ -3102,6 +3286,20 @@ namespace
  				it.h = int(f * 1.5f) + int(f * 1.3f) * int(it.sub.size()) + (b.fraction >= 0 ? barH + int(f * 0.4f) : 0) + int(f * 0.35f);
  				break;
  			}
@@ -1011,7 +1223,7 @@ index f845d6b..830bfa0 100644
  			case Web::Kind::kLink:
  			case Web::Kind::kAd: {
  				it.link = int(g_webLinks.size());
-@@ -3157,6 +3344,24 @@ namespace
+@@ -3157,6 +3355,24 @@ namespace
  		const int maxScroll = std::max(0, cy - g_webViewH);
  		cur.scroll = std::clamp(cur.scroll, 0, maxScroll);
  		if (cur.sel >= int(g_webLinks.size())) cur.sel = -1;
@@ -1036,7 +1248,7 @@ index f845d6b..830bfa0 100644
  		// selection box over the selected link
  		FRect box{ -1, -1, 0, 0 };
  		if (cur.sel >= 0) {
-@@ -3170,7 +3375,7 @@ namespace
+@@ -3170,7 +3386,7 @@ namespace
  		const int saveY0 = c.clipY0, saveY1 = c.clipY1;
  		c.clipY0 = top;
  		c.clipY1 = limit;
@@ -1045,7 +1257,7 @@ index f845d6b..830bfa0 100644
  			Rect(c, int(std::lround(box.x)), int(std::lround(box.y)), int(std::lround(box.w)), int(std::lround(box.h)), kSelBg);
  		}
  		for (std::size_t i = 0; i < items.size(); ++i) {
-@@ -3223,6 +3428,50 @@ namespace
+@@ -3223,6 +3439,50 @@ namespace
  				Rect(c, pad, iy + it.h - int(f * 0.2f), c.w - 2 * pad, 1, kLine, 0.5f);
  				break;
  			}
@@ -1096,7 +1308,7 @@ index f845d6b..830bfa0 100644
  			case Web::Kind::kLink:
  			case Web::Kind::kAd: {
  				const auto& l = g_webLinks[std::size_t(it.link)];
-@@ -3650,11 +3899,11 @@ namespace Ui
+@@ -3650,11 +3910,11 @@ namespace Ui
  			st.openedApp = kAppCharge;
  			st.chargeStep = 0;
  		}
@@ -1113,7 +1325,7 @@ index f845d6b..830bfa0 100644
  			st.page = kHome;
  			a_key = Key::kEnter;
  		}
-@@ -3709,11 +3958,27 @@ namespace Ui
+@@ -3709,11 +3969,27 @@ namespace Ui
  				}
  				if (st.page == kWebPage) {
  					g_webCur = {};
@@ -1141,7 +1353,7 @@ index f845d6b..830bfa0 100644
  				}
  				break;
  			default: return Action::kNone;
-@@ -4066,10 +4331,24 @@ namespace Ui
+@@ -4066,10 +4342,25 @@ namespace Ui
  			auto&       w = g_webCur;
  			const auto& sites = Web::Sites();
  			auto        go = [&](WebLoc a_to) {
@@ -1157,8 +1369,9 @@ index f845d6b..830bfa0 100644
 +					g_webDrawnKey.clear();
 +					g_webLinks.clear();
 +				}
++				if (CaptainLocal(w) && w.page == "ftl") g_webLive.erase("@cc:ftl-list");
  				if (Online()) g_webVisited.insert(WebKey(w));
-+				if (CaptainLocal(w) && (w.page == "@cc:power-read" || w.page == "@cc:system-map")) {
++				if (CaptainLocal(w) && (w.page == "@cc:power-read" || w.page == "@cc:system-map" || w.page == "@cc:ftl-list")) {
 +					g_webLive.erase(w.page); // never use a stale power snapshot on entry
 +					g_webDrawnKey.clear();
 +					g_webLinks.clear();
@@ -1166,7 +1379,23 @@ index f845d6b..830bfa0 100644
  				g_sel.page = -1;
  				webMove = 1;
  				// recent pages (newest first, one entry per page)
-@@ -4305,6 +4584,7 @@ namespace Ui
+@@ -4273,6 +4564,7 @@ namespace Ui
+ 			const int  maxScroll = laid ? std::max(0, g_webContentH - view) : 0;
+ 			switch (a_key) {
+ 			case Key::kDown: {
++				if (st.openedApp == kAppCaptain && CaptainLocal(w) && w.page == "@cc:system-map" && nl && !w.captainFamilies.empty()) { w.sel=CaptainFamilies::Step(w.captainFamilies,w.sel,1,false); break; }
+ 				int next = w.sel + 1;
+ 				if (w.sel < 0) {
+ 					next = 0;
+@@ -4291,6 +4583,7 @@ namespace Ui
+ 				break;
+ 			}
+ 			case Key::kUp: {
++				if (st.openedApp == kAppCaptain && CaptainLocal(w) && w.page == "@cc:system-map" && nl && !w.captainFamilies.empty()) { w.sel=CaptainFamilies::Step(w.captainFamilies,w.sel,-1,false); break; }
+ 				int prev = w.sel - 1;
+ 				if (w.sel < 0) {
+ 					prev = nl - 1;
+@@ -4305,6 +4598,7 @@ namespace Ui
  					w.scroll = std::max(0, w.scroll - step);
  					if (w.sel >= 0 && g_webLinks[std::size_t(w.sel)].y + g_webLinks[std::size_t(w.sel)].h > w.scroll + view) w.sel = -1;
  				} else if (w.sel >= 0) {
@@ -1174,7 +1403,7 @@ index f845d6b..830bfa0 100644
  					w.sel = -1;
  				} else {
  					return Action::kNone;
-@@ -4312,6 +4592,11 @@ namespace Ui
+@@ -4312,6 +4606,11 @@ namespace Ui
  				break;
  			}
  			case Key::kEnter: {
@@ -1186,11 +1415,11 @@ index f845d6b..830bfa0 100644
  				if (w.sel < 0 || w.sel >= nl) return Action::kNone;
  				const auto& link = g_webLinks[std::size_t(w.sel)];
  				if (keyboard(link.target)) {  // a search box: the on-screen keyboard
-@@ -4324,11 +4609,25 @@ namespace Ui
+@@ -4324,11 +4623,26 @@ namespace Ui
  					return Action::kNone;
  				}
  				if (!to.page.empty() && to.page[0] == '@') to.title = link.label;
-+				const bool captainClick = st.openedApp == kAppCaptain && CaptainLocal(w) && CaptainLocal(to) && (to.page == "@cc:jump-sol" || to.page == "@cc:jump-alpha" || to.page.rfind("@cc:cruise-go:",0)==0);
++				const bool captainClick = st.openedApp == kAppCaptain && CaptainLocal(w) && CaptainLocal(to) && (to.page == "@cc:jump-sol" || to.page == "@cc:jump-alpha" || to.page.rfind("@cc:jump-to:",0)==0 || to.page.rfind("@cc:cruise-go:",0)==0);
  				go(std::move(to));
 +				if (captainClick) { g_captainCommand = w.page; g_webLive.erase(w.page); }
  				break;
@@ -1198,7 +1427,8 @@ index f845d6b..830bfa0 100644
  			case Key::kLeft:
  			case Key::kRight: {
 +				if (st.openedApp == kAppCaptain && CaptainLocal(w) && w.page == "@cc:system-map") {
-+					w.captainMapYaw = std::fmod(w.captainMapYaw + (a_key == Key::kRight ? 0.20f : -0.20f),6.28318530718f);
++					if (!nl || w.captainFamilies.empty()) return Action::kNone;
++					w.sel=CaptainFamilies::Step(w.captainFamilies,w.sel,a_key==Key::kRight?1:-1,true);
 +					break;
 +				}
 +				if (st.openedApp == kAppCaptain && CaptainLocal(w) && w.page == "@cc:power-read") {
@@ -1212,7 +1442,7 @@ index f845d6b..830bfa0 100644
  				if (w.sel >= 0 && w.sel < nl && g_webLinks[std::size_t(w.sel)].slider) {  // a number picker
  					const auto& l = g_webLinks[std::size_t(w.sel)];
  					const auto  now = std::chrono::steady_clock::now();
-@@ -4343,7 +4642,7 @@ namespace Ui
+@@ -4343,7 +4657,7 @@ namespace Ui
  					if (g_webSliders.size() > 200) g_webSliders.erase(g_webSliders.begin());
  					break;
  				}
@@ -1221,7 +1451,7 @@ index f845d6b..830bfa0 100644
  				// Right: add to / remove from the favourites
  				const auto key = WebKey(w);
  				const auto it = std::find_if(g_webFavs.begin(), g_webFavs.end(), [&](const WebFav& a_f) { return WebKey(a_f.loc) == key; });
-@@ -4362,12 +4661,14 @@ namespace Ui
+@@ -4362,12 +4676,14 @@ namespace Ui
  				break;
  			}
  			case Key::kBack: {
@@ -1236,7 +1466,7 @@ index f845d6b..830bfa0 100644
  				}
  				g_sel.page = -1;
  				webMove = -1;
-@@ -4445,6 +4746,31 @@ namespace Ui
+@@ -4445,6 +4761,31 @@ namespace Ui
  		g_state.page = g_battery <= 0 ? kChargePage : kHome;
  		g_state.openedApp = g_battery <= 0 ? int(kAppCharge) : g_state.openedApp;
  		g_state.chargeStep = 0;
@@ -1268,7 +1498,7 @@ index f845d6b..830bfa0 100644
  		g_camOpen = false;
  		g_signal = -1;  // measured again by the game thread (the player may have moved since)
  		g_anim.kind = Anim::kNone;
-@@ -4625,12 +4951,43 @@ namespace Ui
+@@ -4625,12 +4966,43 @@ namespace Ui
  	std::vector<std::string> WantsWeb()
  	{
  		std::lock_guard lk(g_lock);

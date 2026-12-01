@@ -9,7 +9,7 @@
       "title": "Captain Command",
       "blocks": [
         {
-          "note": "LOCAL SHIP NETWORK // CAPTAIN CONTROLS 0.5.1"
+          "note": "LOCAL SHIP NETWORK // CAPTAIN CONTROLS 0.5.2"
         },
         {
           "kv": [
@@ -23,7 +23,7 @@
         {
           "link": "Interstellar navigation",
           "to": "ftl",
-          "sub": "Sol / Alpha Centauri"
+          "sub": "Recently visited systems"
         },
         {
           "link": "Cruise navigation",
@@ -49,15 +49,10 @@
       "title": "Interstellar navigation",
       "blocks": [
         {
-          "note": "Select a system to engage the grav drive. The phone closes automatically. GRV must be powered."
+          "note": "Select a system to engage the grav drive. GRV must be powered."
         },
         {
-          "link": "Sol",
-          "to": "@cc:jump-sol"
-        },
-        {
-          "link": "Alpha Centauri",
-          "to": "@cc:jump-alpha"
+          "include": "@cc:ftl-list"
         }
       ]
     },
