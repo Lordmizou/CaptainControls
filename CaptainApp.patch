@@ -1,3 +1,89 @@
+diff --git a/plugin/src/captain_orbits.h b/plugin/src/captain_orbits.h
+new file mode 100644
+index 0000000..adf2497
+--- /dev/null
++++ b/plugin/src/captain_orbits.h
+@@ -0,0 +1,80 @@
++#pragma once
++// Read-only PNDT hierarchy reader for the base master. No engine pointers or hooks.
++#include <array>
++#include <cstdint>
++#include <cstring>
++#include <filesystem>
++#include <fstream>
++#include <map>
++#include <vector>
++#include <zlib.h>
++
++namespace CaptainOrbits
++{
++	struct Body { std::uint32_t system, parent, ordinal; };
++	using Index = std::map<std::uint32_t, Body>;
++	inline std::uint32_t U32(const unsigned char* p) { return std::uint32_t(p[0]) | (std::uint32_t(p[1]) << 8) | (std::uint32_t(p[2]) << 16) | (std::uint32_t(p[3]) << 24); }
++	inline bool Tag(const unsigned char* p, const char* s) { return std::memcmp(p,s,4)==0; }
++	inline bool Parse(const std::vector<unsigned char>& b, Body& out)
++	{
++		std::size_t p=0; std::uint32_t extended=0; bool hasExtended=false, found=false;
++		while (p+6<=b.size()) {
++			const auto* h=b.data()+p;
++			std::uint32_t size=std::uint32_t(h[4]) | (std::uint32_t(h[5])<<8);
++			p+=6;
++			if (hasExtended) { size=extended; hasExtended=false; }
++			if (size>b.size()-p) return false;
++			if (Tag(h,"XXXX")) { if(size!=4) return false; extended=U32(b.data()+p); hasExtended=true; }
++			else if (Tag(h,"GNAM") && size==12) {
++				if(found) return false;
++				out={U32(b.data()+p),U32(b.data()+p+4),U32(b.data()+p+8)};
++				found=true;
++			}
++			p+=size;
++		}
++		// Sol legitimately uses numeric system ID zero. Ordinal zero is not a planet.
++		return found && !hasExtended && p==b.size() && out.ordinal>0 && out.ordinal<65536 && out.parent<65536 && out.parent!=out.ordinal;
++	}
++	inline bool Walk(std::ifstream& f, std::uint64_t pos, std::uint64_t end, bool inPlanets, unsigned depth, Index& out)
++	{
++		if(depth>16) return false;
++		while(pos<end) {
++			if(end-pos<24) return false;
++			std::array<unsigned char,24> h{};
++			f.seekg(static_cast<std::streamoff>(pos));
++			if(!f.read(reinterpret_cast<char*>(h.data()),24)) return false;
++			const auto size=U32(h.data()+4);
++			const bool group=Tag(h.data(),"GRUP");
++			const std::uint64_t span=group?size:std::uint64_t(size)+24;
++			if(span<24 || span>end-pos) return false;
++			if(group && (inPlanets || Tag(h.data()+8,"PNDT"))) {
++				if(!Walk(f,pos+24,pos+span,true,depth+1,out)) return false;
++			} else if(inPlanets && Tag(h.data(),"PNDT") && size<=32u*1024u*1024u) {
++				const auto flags=U32(h.data()+8), id=U32(h.data()+12);
++				if(!(flags&0x20u) && id && (id>>24)==0) {
++					std::vector<unsigned char> data(size);
++					if(!f.read(reinterpret_cast<char*>(data.data()),size)) return false;
++					if(flags&0x40000u) {
++						if(size<4) { pos+=span; continue; }
++						const auto rawSize=U32(data.data());
++						if(!rawSize || rawSize>32u*1024u*1024u) { pos+=span; continue; }
++						std::vector<unsigned char> raw(rawSize); uLongf len=rawSize;
++						if(uncompress(raw.data(),&len,data.data()+4,uLong(size-4))!=Z_OK || len!=rawSize) { pos+=span; continue; }
++						data.swap(raw);
++					}
++					Body b{}; if(Parse(data,b)) out[id]=b;
++				}
++			}
++			pos+=span;
++		}
++		return true;
++	}
++	inline Index Load(const std::filesystem::path& path)
++	{
++		std::ifstream f(path,std::ios::binary|std::ios::ate); Index out;
++		if(!f) return out;
++		const auto end=f.tellg(); if(end<24) return out;
++		if(!Walk(f,0,static_cast<std::uint64_t>(end),false,0,out)) out.clear();
++		return out;
++	}
++}
 diff --git a/plugin/src/lang.cpp b/plugin/src/lang.cpp
 index 991f3d4..064faa9 100644
 --- a/plugin/src/lang.cpp
@@ -11,7 +97,7 @@ index 991f3d4..064faa9 100644
  			{ "飞船中继", "Ship relay" },
  			{ "城市网络", "City network" },
 diff --git a/plugin/src/main.cpp b/plugin/src/main.cpp
-index 376e2bd..e66acca 100644
+index 376e2bd..5fcacb2 100644
 --- a/plugin/src/main.cpp
 +++ b/plugin/src/main.cpp
 @@ -342,6 +342,11 @@ namespace
@@ -41,7 +127,7 @@ index 376e2bd..e66acca 100644
  	{
 +		if (a_id == "@cc:cruise-list" || a_id == "@cc:system-map") {
 +			if (GameMenuOpen()) return {Web::Paragraph("Close the game menu and retry.")};
-+			return Stats::CaptainCruiseList();
++			return Stats::CaptainCruiseList(a_id == "@cc:system-map");
 +		}
 +		if (a_id == "@cc:power-read") {
 +			const auto command = Ui::PendingCaptainPowerCommand();
@@ -187,10 +273,18 @@ index 376e2bd..e66acca 100644
  				// pages that hand out pay tokens keep them for a while
  				const bool order = id.rfind("@buy:", 0) == 0 || id.rfind("@sellitem:", 0) == 0 || id == "@bounty" || id == "@sell" || id.rfind("@sell:", 0) == 0;
 diff --git a/plugin/src/stats.cpp b/plugin/src/stats.cpp
-index 13caedd..4638677 100644
+index 13caedd..e956a29 100644
 --- a/plugin/src/stats.cpp
 +++ b/plugin/src/stats.cpp
-@@ -33,6 +33,21 @@
+@@ -17,6 +17,7 @@
+ #include "pch.h"
+ #include "lang.h"
+ #include "stats.h"
++#include "captain_orbits.h"
+ #include "ledger.h"
+ #include "feed.h"
+ #include "ssnn.h"
+@@ -33,6 +34,21 @@
  #include <fstream>
  #include <map>
  
@@ -212,7 +306,7 @@ index 13caedd..4638677 100644
  namespace
  {
  	constexpr REL::ID kGetValue{ 118329 };
-@@ -753,6 +768,341 @@ namespace Stats
+@@ -753,6 +769,370 @@ namespace Stats
  		return out;
  	}
  
@@ -468,7 +562,7 @@ index 13caedd..4638677 100644
 +		return CaptainCheckCruise(body,shipId,origin).empty() && shipId==expectedShip && origin==expectedOrigin &&
 +		       reinterpret_cast<bool (*)()>(REL::ID(1016812).address())() && CaptainRead(reinterpret_cast<const void*>(CaptainCourseAddress()),current) && current==body;
 +	}
-+	std::vector<Web::Block> CaptainCruiseList()
++	std::vector<Web::Block> CaptainCruiseList(bool systemMap)
 +	{
 +		REX::INFO("captain: local destination discovery begin");
 +		auto* ship = CaptainAboard();
@@ -496,7 +590,36 @@ index 13caedd..4638677 100644
 +		std::sort(bodies.begin(), bodies.end());
 +		REX::INFO("captain: cruise list star={:08X} scanned={} matched={}", star, ids.size(), bodies.size());
 +		std::vector<Web::Block> out{Web::Pair("Current system", CaptainFormName(star)), Web::Heading("Planets and moons")};
-+		for (const auto& [name, id] : bodies) { char hex[16]; std::snprintf(hex,sizeof(hex),"%08X",id); out.push_back(Web::Link(name, std::string("@cc:cruise-go:")+hex, "Engage autopilot")); }
++		// Only the visual map reads the base master. Ordinary cruise remains unchanged.
++		const CaptainOrbits::Index* orbits = nullptr;
++		if (systemMap) {
++			static const auto index = CaptainOrbits::Load(L"Data\\Starfield.esm");
++			orbits = &index;
++			REX::INFO("captain: base PNDT hierarchy records={}", index.size());
++		}
++		for (const auto& [name, id] : bodies) {
++			char hex[16]; std::snprintf(hex,sizeof(hex),"%08X",id);
++			auto link = Web::Link(name, std::string("@cc:cruise-go:")+hex, "Engage autopilot");
++			if (orbits) {
++				const auto it = orbits->find(id);
++				if (it != orbits->end()) {
++					const auto& b = it->second;
++					// Pass the original small ordinals, not lossy float FormIDs. Resolve parent
++					// by ID among the already live-validated same-system destinations.
++					std::uint32_t parent = 0;
++					unsigned matches = 0;
++					if (b.parent) for (const auto& other : bodies) {
++						const auto pi = orbits->find(other.second);
++						if (pi != orbits->end() && pi->second.system == b.system && pi->second.ordinal == b.parent && other.second != id) { parent = other.second; ++matches; }
++					}
++					if (!b.parent || matches == 1) {
++						// Base-master FormIDs are 24-bit and can be represented exactly by float.
++						link.series = {float(b.ordinal), float(parent), float(id)};
++					}
++				}
++			}
++			out.push_back(std::move(link));
++		}
 +		if (bodies.empty()) out.push_back(Web::Paragraph("No matching bodies resolved."));
 +		out.push_back(Web::Note("Select a destination to engage cruise and set its course. Phone closes automatically."));
 +		out.push_back(Web::Link("Back to cruise", "cruise"));
@@ -555,7 +678,7 @@ index 13caedd..4638677 100644
  
  	void Console(const std::string& a_line)
 diff --git a/plugin/src/stats.h b/plugin/src/stats.h
-index 419b596..76d3db0 100644
+index 419b596..eec7904 100644
 --- a/plugin/src/stats.h
 +++ b/plugin/src/stats.h
 @@ -18,6 +18,14 @@ namespace Stats
@@ -569,12 +692,12 @@ index 419b596..76d3db0 100644
 +	bool CaptainCourseConfirmed(std::uint32_t body, std::uint32_t ship, std::uint32_t origin);
 +	std::string CaptainCheckJump(std::uint32_t dest, std::uint32_t& shipId, std::uint32_t& origin);
 +	std::string CaptainExecuteJump(std::uint32_t dest, std::uint32_t expectedShip, std::uint32_t expectedOrigin);
-+	std::vector<Web::Block> CaptainCruiseList();
++	std::vector<Web::Block> CaptainCruiseList(bool systemMap = false);
  
  	// player level (0 if the player is not ready); used for the level-up message
  	int PlayerLevel();
 diff --git a/plugin/src/ui.cpp b/plugin/src/ui.cpp
-index f845d6b..90e8c94 100644
+index f845d6b..830bfa0 100644
 --- a/plugin/src/ui.cpp
 +++ b/plugin/src/ui.cpp
 @@ -409,6 +409,7 @@ namespace
@@ -646,7 +769,7 @@ index f845d6b..90e8c94 100644
  		for (const char* p : { "@pay:", "@buy:", "@sellitem:", "@list:", "@unlist:", "@paybounty:", "@accept:", "@refresh:" }) {
  			if (a_loc.page.rfind(p, 0) == 0) return false;
  		}
-@@ -3001,6 +3015,105 @@ namespace
+@@ -3001,6 +3015,161 @@ namespace
  		}
  	}
  
@@ -698,7 +821,7 @@ index f845d6b..90e8c94 100644
 +		cur.captainInitialFocus = false;
 +		g_sel.page = -1;
 +		Text(c,pad,top,Fit(system,f*1.14f,width).c_str(),f*1.14f,kText);
-+		Text(c,pad,top+int(f*1.22f),"SYSTEM SCHEMATIC / NOT TO SCALE",f*0.58f,kDim);
++		Text(c,pad,top+int(f*1.22f),"ORBIT HIERARCHY / NOT TO SCALE",f*0.58f,kDim);
 +		Rect(c,pad,mapTop,width,mapH,deep);
 +		Frame(c,pad,mapTop,width,mapH,1,kLine);
 +		const int saveY0=c.clipY0, saveY1=c.clipY1;
@@ -709,35 +832,91 @@ index f845d6b..90e8c94 100644
 +			const int y=mapTop+3+(i*79+41) % std::max(1,mapH-6);
 +			c.Blend(x,y,Rgb{143,179,205},i%7==0?0.75f:0.32f);
 +		}
-+		const int rings=std::clamp((n+5)/6,2,7);
-+		const float outer = rx, inner = rx*0.28f;
-+		for (int ring=0;ring<rings;++ring) {
-+			const float r=inner+(outer-inner)*float(ring)/float(rings-1);
-+			for (int k=0;k<720;++k) {
-+				const float a=tau*float(k)/720.0f;
-+				Disc(c,cx+std::cos(a)*r,cy+std::sin(a)*r*tilt,0.65f,orbit,0.85f);
++		// Use the base master's hierarchy metadata carried alongside the live cruise IDs.
++		// Distances, angles, and body sizes remain schematic; unknown bodies are not assigned a fake parent.
++		struct Marker { int index; float x,y,r; };
++		std::vector<Marker> marks(std::size_t(n),Marker{-1,0,0,0});
++		std::vector<int> parent(std::size_t(n),-2), roots, unknown;
++		std::vector<std::vector<int>> children(static_cast<std::size_t>(n));
++		const auto ordinal = [&](int i) { return bodies[std::size_t(i)]->series.empty()?0.0f:bodies[std::size_t(i)]->series[0]; };
++		const auto byOrdinal = [&](int a,int b) { return ordinal(a)==ordinal(b)?a<b:ordinal(a)<ordinal(b); };
++		for (int i=0;i<n;++i) {
++			const auto& data=bodies[std::size_t(i)]->series;
++			if(data.size()!=3 || data[0]<=0) continue;
++			if(data[1]==0) { parent[std::size_t(i)]=-1; roots.push_back(i); continue; }
++			for(int j=0;j<n;++j) {
++				const auto& other=bodies[std::size_t(j)]->series;
++				if(i!=j && other.size()==3 && other[2]==data[1]) { parent[std::size_t(i)]=j; break; }
 +			}
 +		}
-+		struct Marker { int index; float x,y,r; };
-+		std::vector<Marker> marks; marks.reserve(bodies.size());
-+		const float pr=std::clamp(rx/(n>35?26.0f:n>14?19.0f:12.0f),3.0f,f*0.36f);
-+		for (int i=0;i<n;++i) {
-+			const int ring=i%rings, slot=i/rings, slots=(n-1-ring)/rings+1;
-+			const float r=inner+(outer-inner)*float(ring)/float(rings-1);
-+			const float a=tau*(float(slot)/float(slots)+float(ring)*0.137f)+cur.captainMapYaw;
-+			marks.push_back({i,cx+std::cos(a)*r,cy+std::sin(a)*r*tilt,pr});
++		for(int i=0;i<n;++i) {
++			const int p=parent[std::size_t(i)];
++			if(p>=0) children[std::size_t(p)].push_back(i);
 +		}
-+		// Painter's order for the projected view. Draw the selected outline last.
++		std::sort(roots.begin(),roots.end(),byOrdinal);
++		for(auto& kids:children) std::sort(kids.begin(),kids.end(),byOrdinal);
++		const float pr=std::clamp(rx/(roots.size()>12?24.0f:17.0f),3.0f,f*0.43f);
++		const float outer=std::min(float(width)*0.37f,float(mapH)*0.57f);
++		const float inner=outer*0.30f;
++		const float moonSpace=std::clamp(outer*0.13f,pr*1.6f,pr*3.0f);
++		const auto ellipse = [&](float x,float y,float r,float t,Rgb col,float alpha) {
++			const int samples=std::clamp(int(r*5),48,640);
++			for(int k=0;k<samples;++k) {
++				const float a=tau*float(k)/float(samples);
++				Disc(c,x+std::cos(a)*r,y+std::sin(a)*r*t,0.65f,col,alpha);
++			}
++		};
++		// Place each planet on its own star-centred ring, in GNAM ordinal order.
++		for(std::size_t j=0;j<roots.size();++j) {
++			const float r=inner+(outer-inner)*(roots.size()==1?0.65f:float(j)/float(roots.size()-1));
++			const float a=0.65f+float(j)*2.39996323f+cur.captainMapYaw;
++			const int i=roots[j];
++			marks[std::size_t(i)]={i,cx+std::cos(a)*r,cy+std::sin(a)*r*tilt,pr};
++			ellipse(cx,cy,r,tilt,orbit,0.85f);
++		}
++		// Place moons and sub-moons around their resolved parent, not the star. Iterate
++		// over the bounded tree; cycles and missing ancestry stay unclassified.
++		for(int depth=0;depth<8;++depth) {
++			bool progress=false;
++			for(int p=0;p<n;++p) {
++				const auto centre=marks[std::size_t(p)];
++				if(centre.index<0) continue;
++				const auto& kids=children[std::size_t(p)];
++				for(std::size_t j=0;j<kids.size();++j) {
++					const int i=kids[j];
++					if(marks[std::size_t(i)].index>=0) continue;
++					const float r=(centre.r+moonSpace*0.40f)+moonSpace*0.60f*float(j)/float(std::max<std::size_t>(1,kids.size()-1));
++					const float a=0.8f+tau*float(j)/float(kids.size())+cur.captainMapYaw+float(p)*0.77f;
++					const float mr=std::max(2.0f,centre.r*0.48f);
++					marks[std::size_t(i)]={i,centre.x+std::cos(a)*r,centre.y+std::sin(a)*r*0.75f,mr};
++					ellipse(centre.x,centre.y,r,0.75f,Rgb{88,119,135},0.55f);
++					progress=true;
++				}
++			}
++			if(!progress) break;
++		}
++		for(int i=0;i<n;++i) if(marks[std::size_t(i)].index<0) unknown.push_back(i);
++		// Keep unknown / DLC / mod-added bodies selectable, but never invent their orbit.
++		// The selected unresolved body gets an isolated marker at the bottom of the map.
++		if(!unknown.empty()) {
++			Text(c,pad+4,mapTop+mapH-int(f*0.9f),(std::to_string(unknown.size())+" unclassified").c_str(),f*0.65f,kDim);
++			if(marks[std::size_t(cur.sel)].index<0) marks[std::size_t(cur.sel)]={cur.sel,float(pad+width)-f*0.85f,float(mapTop+mapH)-f*0.85f,pr};
++		}
++		// Painter order. Keep the selected body outline and its parent's outline on top.
++		const Marker selected=marks[std::size_t(cur.sel)];
++		const int psel=parent[std::size_t(cur.sel)];
++		const Marker selectedParent=psel>=0?marks[std::size_t(psel)]:Marker{-1,0,0,0};
++		const bool resolved=std::find(unknown.begin(),unknown.end(),cur.sel)==unknown.end();
 +		std::sort(marks.begin(),marks.end(),[](const Marker& a,const Marker& b){return a.y<b.y;});
 +		Disc(c,cx,cy,rx*0.14f,Rgb{251,169,61},0.12f);
 +		Disc(c,cx,cy,rx*0.095f,Rgb{255,192,88},0.30f);
 +		CaptainSphere(c,cx,cy,std::max(4.0f,rx*0.068f),Rgb{255,218,139});
 +		const Rgb palette[]={{120,174,205},{186,144,105},{151,181,164},{175,161,188},{211,181,135},{154,167,180}};
-+		Marker selected{};
-+		for (const auto& m : marks) {
-+			CaptainSphere(c,m.x,m.y,m.r,palette[m.index%6]);
-+			if (m.index==cur.sel) selected=m;
++		for(const auto& m:marks) if(m.index>=0) {
++			const auto col=parent[std::size_t(m.index)]>=0?Rgb{177,187,198}:palette[m.index%6];
++			CaptainSphere(c,m.x,m.y,m.r,col);
 +		}
++		if(resolved && selectedParent.index>=0) Ring(c,selectedParent.x,selectedParent.y,selectedParent.r+3.0f,1.0f,Rgb{242,203,127});
 +		Ring(c,selected.x,selected.y,selected.r+4.0f,2.0f,cyan);
 +		c.clipY0=saveY0; c.clipY1=saveY1;
 +		const int info=mapTop+mapH+int(f*0.35f);
@@ -745,14 +924,14 @@ index f845d6b..90e8c94 100644
 +		const auto index=std::to_string(cur.sel+1)+" / "+std::to_string(n);
 +		Text(c,c.w-pad-TextWidth(index.c_str(),f*0.70f),info,index.c_str(),f*0.70f,cyan);
 +		Text(c,pad,info+int(f*0.85f),Fit(g_webLinks[std::size_t(cur.sel)].label,f*1.08f,width).c_str(),f*1.08f,cyan);
-+		Text(c,pad,info+int(f*2.12f),"Enter: engage cruise",f*0.76f,kText);
++		Text(c,pad,info+int(f*2.12f),(resolved ? (psel>=0 ? "Moon of " + bodies[std::size_t(psel)]->text.Get() : std::string("Orbits " + system)) : std::string("Orbit unclassified")).c_str(),f*0.70f,kText);
 +		return true;
 +	}
 +
  	void DrawWebSite(Canvas& c, const State&, int a_y)
  	{
  		const float H = float(c.h), W = float(c.w);
-@@ -3008,10 +3121,13 @@ namespace
+@@ -3008,10 +3177,13 @@ namespace
  		auto&       cur = g_webCur;
  		const auto& site = Web::Sites()[std::size_t(cur.site)];
  		const auto  key = WebKey(cur);
@@ -768,7 +947,7 @@ index f845d6b..90e8c94 100644
  		                                Prompts(c, { { "→", fav ? Tr("取消收藏") : Tr("收藏") }, { "Enter", Tr("打开") }, { Tr("退格"), Tr("返回") } });
  		const float tf = std::max(18.0f, H * 0.062f);
  		int         y = Header(c, a_y, Fit(WebTitle(cur), tf, c.w - 2 * pad - int(tf * 1.2f)).c_str());
-@@ -3022,18 +3138,18 @@ namespace
+@@ -3022,18 +3194,18 @@ namespace
  				if (ch == ':') ch = '/';
  			}
  		}
@@ -790,7 +969,7 @@ index f845d6b..90e8c94 100644
  			if (HasIcon(0xE871)) Icon(c, c.w / 2, top + int(H * 0.12f), 0xE871, H * 0.08f, kDim);
  			TextCentered(c, c.w / 2, top + int(H * 0.2f), Tr("无法连接到星网"), std::max(16.0f, H * 0.05f), kText);
  			int ly = top + int(H * 0.28f);
-@@ -3048,10 +3164,10 @@ namespace
+@@ -3048,10 +3220,10 @@ namespace
  		auto addLive = [&](const std::string& a_id) {
  			const auto it = g_webLive.find(a_id);
  			if (it == g_webLive.end()) {
@@ -803,7 +982,7 @@ index f845d6b..90e8c94 100644
  			blocks.insert(blocks.end(), it->second.begin(), it->second.end());
  		};
  		if (!cur.page.empty() && cur.page[0] == '@') {
-@@ -3065,6 +3181,7 @@ namespace
+@@ -3065,6 +3237,7 @@ namespace
  			blocks.push_back(Web::Heading("404"));
  			blocks.push_back(Web::Paragraph(Tr("页面不存在。")));
  		}
@@ -811,7 +990,7 @@ index f845d6b..90e8c94 100644
  		// one sponsored link per page, at the end
  		if (ShowsAds(cur) && blocks.size() >= 2) {
  			const auto& ad = Web::Ads()[AdFor(key)];
-@@ -3102,6 +3219,20 @@ namespace
+@@ -3102,6 +3275,20 @@ namespace
  				it.h = int(f * 1.5f) + int(f * 1.3f) * int(it.sub.size()) + (b.fraction >= 0 ? barH + int(f * 0.4f) : 0) + int(f * 0.35f);
  				break;
  			}
@@ -832,7 +1011,7 @@ index f845d6b..90e8c94 100644
  			case Web::Kind::kLink:
  			case Web::Kind::kAd: {
  				it.link = int(g_webLinks.size());
-@@ -3157,6 +3288,24 @@ namespace
+@@ -3157,6 +3344,24 @@ namespace
  		const int maxScroll = std::max(0, cy - g_webViewH);
  		cur.scroll = std::clamp(cur.scroll, 0, maxScroll);
  		if (cur.sel >= int(g_webLinks.size())) cur.sel = -1;
@@ -857,7 +1036,7 @@ index f845d6b..90e8c94 100644
  		// selection box over the selected link
  		FRect box{ -1, -1, 0, 0 };
  		if (cur.sel >= 0) {
-@@ -3170,7 +3319,7 @@ namespace
+@@ -3170,7 +3375,7 @@ namespace
  		const int saveY0 = c.clipY0, saveY1 = c.clipY1;
  		c.clipY0 = top;
  		c.clipY1 = limit;
@@ -866,7 +1045,7 @@ index f845d6b..90e8c94 100644
  			Rect(c, int(std::lround(box.x)), int(std::lround(box.y)), int(std::lround(box.w)), int(std::lround(box.h)), kSelBg);
  		}
  		for (std::size_t i = 0; i < items.size(); ++i) {
-@@ -3223,6 +3372,50 @@ namespace
+@@ -3223,6 +3428,50 @@ namespace
  				Rect(c, pad, iy + it.h - int(f * 0.2f), c.w - 2 * pad, 1, kLine, 0.5f);
  				break;
  			}
@@ -917,7 +1096,7 @@ index f845d6b..90e8c94 100644
  			case Web::Kind::kLink:
  			case Web::Kind::kAd: {
  				const auto& l = g_webLinks[std::size_t(it.link)];
-@@ -3650,11 +3843,11 @@ namespace Ui
+@@ -3650,11 +3899,11 @@ namespace Ui
  			st.openedApp = kAppCharge;
  			st.chargeStep = 0;
  		}
@@ -934,7 +1113,7 @@ index f845d6b..90e8c94 100644
  			st.page = kHome;
  			a_key = Key::kEnter;
  		}
-@@ -3709,11 +3902,27 @@ namespace Ui
+@@ -3709,11 +3958,27 @@ namespace Ui
  				}
  				if (st.page == kWebPage) {
  					g_webCur = {};
@@ -962,7 +1141,7 @@ index f845d6b..90e8c94 100644
  				}
  				break;
  			default: return Action::kNone;
-@@ -4066,10 +4275,24 @@ namespace Ui
+@@ -4066,10 +4331,24 @@ namespace Ui
  			auto&       w = g_webCur;
  			const auto& sites = Web::Sites();
  			auto        go = [&](WebLoc a_to) {
@@ -987,7 +1166,7 @@ index f845d6b..90e8c94 100644
  				g_sel.page = -1;
  				webMove = 1;
  				// recent pages (newest first, one entry per page)
-@@ -4305,6 +4528,7 @@ namespace Ui
+@@ -4305,6 +4584,7 @@ namespace Ui
  					w.scroll = std::max(0, w.scroll - step);
  					if (w.sel >= 0 && g_webLinks[std::size_t(w.sel)].y + g_webLinks[std::size_t(w.sel)].h > w.scroll + view) w.sel = -1;
  				} else if (w.sel >= 0) {
@@ -995,7 +1174,7 @@ index f845d6b..90e8c94 100644
  					w.sel = -1;
  				} else {
  					return Action::kNone;
-@@ -4312,6 +4536,11 @@ namespace Ui
+@@ -4312,6 +4592,11 @@ namespace Ui
  				break;
  			}
  			case Key::kEnter: {
@@ -1007,7 +1186,7 @@ index f845d6b..90e8c94 100644
  				if (w.sel < 0 || w.sel >= nl) return Action::kNone;
  				const auto& link = g_webLinks[std::size_t(w.sel)];
  				if (keyboard(link.target)) {  // a search box: the on-screen keyboard
-@@ -4324,11 +4553,25 @@ namespace Ui
+@@ -4324,11 +4609,25 @@ namespace Ui
  					return Action::kNone;
  				}
  				if (!to.page.empty() && to.page[0] == '@') to.title = link.label;
@@ -1033,7 +1212,7 @@ index f845d6b..90e8c94 100644
  				if (w.sel >= 0 && w.sel < nl && g_webLinks[std::size_t(w.sel)].slider) {  // a number picker
  					const auto& l = g_webLinks[std::size_t(w.sel)];
  					const auto  now = std::chrono::steady_clock::now();
-@@ -4343,7 +4586,7 @@ namespace Ui
+@@ -4343,7 +4642,7 @@ namespace Ui
  					if (g_webSliders.size() > 200) g_webSliders.erase(g_webSliders.begin());
  					break;
  				}
@@ -1042,7 +1221,7 @@ index f845d6b..90e8c94 100644
  				// Right: add to / remove from the favourites
  				const auto key = WebKey(w);
  				const auto it = std::find_if(g_webFavs.begin(), g_webFavs.end(), [&](const WebFav& a_f) { return WebKey(a_f.loc) == key; });
-@@ -4362,12 +4605,14 @@ namespace Ui
+@@ -4362,12 +4661,14 @@ namespace Ui
  				break;
  			}
  			case Key::kBack: {
@@ -1057,7 +1236,7 @@ index f845d6b..90e8c94 100644
  				}
  				g_sel.page = -1;
  				webMove = -1;
-@@ -4445,6 +4690,31 @@ namespace Ui
+@@ -4445,6 +4746,31 @@ namespace Ui
  		g_state.page = g_battery <= 0 ? kChargePage : kHome;
  		g_state.openedApp = g_battery <= 0 ? int(kAppCharge) : g_state.openedApp;
  		g_state.chargeStep = 0;
@@ -1089,7 +1268,7 @@ index f845d6b..90e8c94 100644
  		g_camOpen = false;
  		g_signal = -1;  // measured again by the game thread (the player may have moved since)
  		g_anim.kind = Anim::kNone;
-@@ -4625,12 +4895,43 @@ namespace Ui
+@@ -4625,12 +4951,43 @@ namespace Ui
  	std::vector<std::string> WantsWeb()
  	{
  		std::lock_guard lk(g_lock);
