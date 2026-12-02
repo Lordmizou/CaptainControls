@@ -9,7 +9,7 @@
       "title": "Captain Command",
       "blocks": [
         {
-          "note": "LOCAL SHIP NETWORK // CAPTAIN CONTROLS 0.5.14"
+          "note": "LOCAL SHIP NETWORK // CAPTAIN CONTROLS 0.5.15"
         },
         {
           "kv": [
@@ -54,6 +54,11 @@
           "link": "System map",
           "to": "@cc:system-map",
           "sub": "Planets and contacts"
+        },
+        {
+          "link": "Ships & Stations",
+          "to": "@cc:orbit-list",
+          "sub": "Vessels in this orbit"
         },
         {
           "link": "Engineering",
