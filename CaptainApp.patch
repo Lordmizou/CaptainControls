@@ -409,7 +409,7 @@ index 991f3d4..064faa9 100644
  			{ "飞船中继", "Ship relay" },
  			{ "城市网络", "City network" },
 diff --git a/plugin/src/main.cpp b/plugin/src/main.cpp
-index 376e2bd..24a6b89 100644
+index 376e2bd..e5bcb43 100644
 --- a/plugin/src/main.cpp
 +++ b/plugin/src/main.cpp
 @@ -274,14 +274,18 @@ namespace
@@ -508,13 +508,13 @@ index 376e2bd..24a6b89 100644
 +		auto* operations = RE::SaveLoadEvent::GetEventSource();
 +		auto* loaded = RE::TESLoadGameEvent::GetEventSource();
 +		if (!operations || !loaded) {
-+			REX::ERROR("captain 0.5.11: save-load observers unavailable; remote takeoff disabled");
++			REX::ERROR("captain 0.5.11a: save-load observers unavailable; remote takeoff disabled");
 +			return;
 +		}
 +		operations->RegisterSink(&g_captainSaveLoadSink);
 +		loaded->RegisterSink(&g_captainLoadedSink);
 +		g_captainLoadObserversReady = true;
-+		REX::INFO("captain 0.5.11: save-load observers ready");
++		REX::INFO("captain 0.5.11a: save-load observers ready");
 +	}
 +	bool CaptainOrderCurrent(std::uint64_t epoch)
 +	{
@@ -539,7 +539,7 @@ index 376e2bd..24a6b89 100644
 +		g_captainCourseSent = false;
 +		g_captainPadChecks = 0;
 +		Ui::ClearCaptainCommand();
-+		if (active || removed) REX::INFO("captain 0.5.11: pending orders/checks cleared: {}", reason);
++		if (active || removed) REX::INFO("captain 0.5.11a: pending orders/checks cleared: {}", reason);
 +	}
  
  	// last successful open / close; the next one waits until its animation is over
@@ -552,8 +552,8 @@ index 376e2bd..24a6b89 100644
 +	{
 +		if (g_captainLoadingSave.load(std::memory_order_acquire) || GameMenuOpen()) return;
 +		const auto state = Stats::CaptainReadCruiseState();
-+		if (state.available) REX::INFO("captain 0.5.11: PAD cruise {} open={} active={} course={:08X}", phase, g_open, state.active, state.course);
-+		else REX::INFO("captain 0.5.11: PAD cruise {} status unavailable", phase);
++		if (state.available) REX::INFO("captain 0.5.11a: PAD cruise {} open={} active={} course={:08X}", phase, g_open, state.active, state.course);
++		else REX::INFO("captain 0.5.11a: PAD cruise {} status unavailable", phase);
 +	}
 +	void ObserveCaptainPadCruise()
 +	{
@@ -580,7 +580,7 @@ index 376e2bd..24a6b89 100644
 +			if (GameMenuOpen() || g_captainLoadingSave.load(std::memory_order_acquire)) detail = "game menu or save load active";
 +			else state = Stats::CaptainObserveTakeoff(ship, detail);
 +			if (detail != g_captainTakeoffLastDetail) {
-+				REX::INFO("captain 0.5.11: TAKEOFF observation ship={:08X}: {}", ship, detail);
++				REX::INFO("captain 0.5.11a: TAKEOFF observation ship={:08X}: {}", ship, detail);
 +				g_captainTakeoffLastDetail = std::move(detail);
 +			}
 +		}
@@ -589,18 +589,18 @@ index 376e2bd..24a6b89 100644
 +		if (!CaptainOrderCurrent(g_captainTakeoffWatch.Epoch())) {
 +			g_captainTakeoffWatch.Reset();
 +			g_captainTakeoffLastDetail.clear();
-+			REX::INFO("captain 0.5.11: TAKEOFF observation cancelled during save load");
++			REX::INFO("captain 0.5.11a: TAKEOFF observation cancelled during save load");
 +			return;
 +		}
 +		const auto result = g_captainTakeoffWatch.Observe(state, g_captainLoadEpoch.load(std::memory_order_acquire), now);
 +		if (result == CaptainTakeoff::Result::Confirmed) {
-+			REX::INFO("captain 0.5.11: TAKEOFF observed home ship {:08X} in space (3 stable samples)", ship);
++			REX::INFO("captain 0.5.11a: TAKEOFF observed home ship {:08X} in space (3 stable samples)", ship);
 +			Stats::HudNotify("Home ship is now in space.");
 +		} else if (result == CaptainTakeoff::Result::TimedOut) {
-+			REX::WARN("captain 0.5.11: TAKEOFF not confirmed within 60 seconds; last observation: {}", g_captainTakeoffLastDetail);
++			REX::WARN("captain 0.5.11a: TAKEOFF not confirmed within 60 seconds; last observation: {}", g_captainTakeoffLastDetail);
 +			if (!GameMenuOpen()) Stats::HudNotify("Takeoff was not confirmed.");
 +		} else if (result == CaptainTakeoff::Result::Cancelled) {
-+			REX::INFO("captain 0.5.11: TAKEOFF observation cancelled (save or ship context changed)");
++			REX::INFO("captain 0.5.11a: TAKEOFF observation cancelled (save or ship context changed)");
 +		}
 +	}
 +
@@ -661,7 +661,7 @@ index 376e2bd..24a6b89 100644
 +			g_captainTakeoffShip=ship;
 +			g_captainTakeoffEpoch=epoch;
 +			g_steps.push_back({std::chrono::steady_clock::now()+std::chrono::milliseconds(2500),kStepCaptainTakeoff});
-+			REX::INFO("captain 0.5.11: takeoff queued ship={:08X} epoch={}",ship,epoch);
++			REX::INFO("captain 0.5.11a: takeoff queued ship={:08X} epoch={}",ship,epoch);
 +			return {Web::Paragraph("Takeoff request queued.")};
 +		}
 +		if (a_id.rfind("@cc:throttle-go:",0)==0) {
@@ -675,7 +675,7 @@ index 376e2bd..24a6b89 100644
 +			if (!Perform(kBindings[1])) return {Web::Paragraph("Phone close refused; throttle cancelled.")};
 +			g_captainThrottleShip=ship; g_captainThrottleStar=star; g_captainThrottlePercent=percent;
 +			g_steps.push_back({std::chrono::steady_clock::now()+std::chrono::milliseconds(2500),kStepCaptainThrottle});
-+			REX::INFO("captain 0.5.11: throttle queued ship={:08X} target={}pct",ship,percent);
++			REX::INFO("captain 0.5.11a: throttle queued ship={:08X} target={}pct",ship,percent);
 +			return {Web::Paragraph("Throttle request queued.")};
 +		}
 +		if (a_id == "@cc:ftl-list") return Stats::CaptainFtlList();
@@ -842,18 +842,18 @@ index 376e2bd..24a6b89 100644
 +				const auto error = (!ship || g_open || GameMenuOpen()) ? std::string("Phone or game menu is open; takeoff cancelled.") :
 +				                   !CaptainOrderCurrent(orderEpoch) ? std::string("Save changed; takeoff cancelled.") :
 +				                   Stats::CaptainExecuteTakeoff(ship,orderEpoch,CaptainOrderCurrent);
-+				if (!error.empty()) { REX::INFO("captain 0.5.11: takeoff refused: {}",error); Stats::HudNotify(error); }
++				if (!error.empty()) { REX::INFO("captain 0.5.11a: takeoff refused: {}",error); Stats::HudNotify(error); }
 +				else if (CaptainOrderCurrent(orderEpoch)) {
 +					g_captainTakeoffLastDetail.clear();
 +					g_captainTakeoffWatch.Start(ship,orderEpoch,CaptainTakeoff::Clock::now());
 +					Stats::HudNotify("Takeoff requested. Checking ship state...");
-+				} else REX::INFO("captain 0.5.11: TAKEOFF observation not started; save changed during dispatch");
++				} else REX::INFO("captain 0.5.11a: TAKEOFF observation not started; save changed during dispatch");
 +			} else if (b == kStepCaptainThrottle) {
 +				const auto ship=g_captainThrottleShip, star=g_captainThrottleStar;
 +				const auto percent=g_captainThrottlePercent;
 +				g_captainThrottleShip=g_captainThrottleStar=0; g_captainThrottlePercent=-1;
 +				const auto error=(!ship || !star || g_open || GameMenuOpen()) ? std::string("Phone or game menu is open; throttle cancelled.") : Stats::CaptainExecuteThrottle(ship,star,percent);
-+				if (!error.empty()) { REX::INFO("captain 0.5.11: throttle refused: {}",error); Stats::HudNotify(error); }
++				if (!error.empty()) { REX::INFO("captain 0.5.11a: throttle refused: {}",error); Stats::HudNotify(error); }
 +			} else if (b == kStepCaptainJump) {
 +				const auto dest = g_captainDest, ship = g_captainShip, origin = g_captainOrigin;
 +				g_captainDest = g_captainShip = g_captainOrigin = 0;
@@ -934,10 +934,10 @@ index 376e2bd..24a6b89 100644
  				DetectGameLanguage();
  				LoadSettings();
 diff --git a/plugin/src/quests.cpp b/plugin/src/quests.cpp
-index 529cbcf..636f85a 100644
+index 529cbcf..0a49e91 100644
 --- a/plugin/src/quests.cpp
 +++ b/plugin/src/quests.cpp
-@@ -12,17 +12,104 @@
+@@ -12,17 +12,108 @@
  #include "pch.h"
  #include "lang.h"
  #include "quests.h"
@@ -963,6 +963,10 @@ index 529cbcf..636f85a 100644
 +#define WIN32_LEAN_AND_MEAN
 +#endif
 +#include <windows.h>
++// WinSDK's ERROR macro collides with REX::ERROR below, as in stats.cpp.
++#ifdef ERROR
++#undef ERROR
++#endif
 +
  namespace
  {
@@ -996,7 +1000,7 @@ index 529cbcf..636f85a 100644
 +			       REL::ID(47496).address() == base + 0x5E3E30 &&
 +			       REL::ID(67657).address() == base + 0xCA6EA0 &&
 +			       REL::ID(36345).address() == base + 0x2D31D0;
-+			if (!match) REX::ERROR("captain 0.5.11: quest runtime layout unavailable; quest reads disabled");
++			if (!match) REX::ERROR("captain 0.5.11a: quest runtime layout unavailable; quest reads disabled");
 +			return match;
 +		}();
 +		return supported;
@@ -1042,7 +1046,7 @@ index 529cbcf..636f85a 100644
  	constexpr std::ptrdiff_t kQuestFlags = 0x114;
  	constexpr std::ptrdiff_t kObjCount = 0x148;
  	constexpr std::ptrdiff_t kObjArray = 0x150;
-@@ -65,10 +152,10 @@ namespace
+@@ -65,10 +156,10 @@ namespace
  
  	const QuestType* TypeOf(const RE::TESForm* a_quest)
  	{
@@ -1055,7 +1059,7 @@ index 529cbcf..636f85a 100644
  		} else {
  			id = static_cast<std::uint32_t>(raw);
  		}
-@@ -80,12 +167,6 @@ namespace
+@@ -80,12 +171,6 @@ namespace
  		return nullptr;
  	}
  
@@ -1068,7 +1072,7 @@ index 529cbcf..636f85a 100644
  	// The quest name is not inside TESQuest: the loader (FUN_140D0B8D0) puts FULL in a separate form component
  	// (key DAT_145FDCE50). FUN_1405E3E30 (Address Library ID 47496) returns a form's full name through it, already
  	// without a "<ID=...>" prefix.
-@@ -128,8 +209,7 @@ namespace
+@@ -128,8 +213,7 @@ namespace
  		using set_t = void (*)(EngineString*, const char*, std::uint32_t);
  		using proc_t = void (*)(EngineString*, const RE::TESForm*, std::int32_t);
  		reinterpret_cast<set_t>(kStringSet.address())(&s, a_text, 0);
@@ -1078,7 +1082,7 @@ index 529cbcf..636f85a 100644
  		reinterpret_cast<proc_t>(kProcessText.address())(&s, a_quest, instance);
  		const char* out = s.cap > 12 ? *reinterpret_cast<const char* const*>(s.bytes) : reinterpret_cast<const char*>(s.bytes);
  		return out ? std::string(out, s.len != 0xFFFF ? s.len : std::strlen(out)) : std::string{};
-@@ -166,53 +246,116 @@ namespace
+@@ -166,53 +250,116 @@ namespace
  
  namespace
  {
@@ -1188,11 +1192,11 @@ index 529cbcf..636f85a 100644
 +					catch (...) { CaptainQuestIndex::Catalogue failed; failed.rejected = 1; return failed; }
 +				});
 +				g_catalogueState = CatalogueState::kReadingFiles;
-+				REX::INFO("captain 0.5.11: building disk-only quest catalogue; no runtime form-table scan");
++				REX::INFO("captain 0.5.11a: building disk-only quest catalogue; no runtime form-table scan");
 +			} catch (...) {
 +				g_catalogueProblem = "Could not start quest indexing. Check PhoneTest.log.";
 +				g_catalogueState = CatalogueState::kReady;
-+				REX::ERROR("captain 0.5.11: could not start quest catalogue worker");
++				REX::ERROR("captain 0.5.11a: could not start quest catalogue worker");
 +			}
 +			return;
 +		}
@@ -1201,11 +1205,11 @@ index 529cbcf..636f85a 100644
 +			try {
 +				auto catalogue = g_catalogueFuture.get();
 +				g_questEditorIDs.assign(catalogue.names.begin(), catalogue.names.end());
-+				REX::INFO("captain 0.5.11: quest disk catalogue: {} editor IDs from {} plugin files; {} unreadable/rejected files", g_questEditorIDs.size(), catalogue.files, catalogue.rejected);
++				REX::INFO("captain 0.5.11a: quest disk catalogue: {} editor IDs from {} plugin files; {} unreadable/rejected files", g_questEditorIDs.size(), catalogue.files, catalogue.rejected);
 +			} catch (...) {
 +				g_catalogueProblem = "Could not read quest files. Check PhoneTest.log.";
 +				g_catalogueState = CatalogueState::kReady;
-+				REX::ERROR("captain 0.5.11: quest catalogue worker result failed");
++				REX::ERROR("captain 0.5.11a: quest catalogue worker result failed");
 +				return;
 +			}
 +			g_catalogueState = CatalogueState::kResolving;
@@ -1219,7 +1223,7 @@ index 529cbcf..636f85a 100644
 +		if (g_resolveCursor == g_questEditorIDs.size()) {
 +			if (g_questIDs.empty()) g_catalogueProblem = "Quest data is unavailable. Check PhoneTest.log.";
 +			g_catalogueState = CatalogueState::kReady;
-+			REX::INFO("captain 0.5.11: quests ready: {} loaded quest IDs resolved through engine lookup; raw form scan remains removed", g_questIDs.size());
++			REX::INFO("captain 0.5.11a: quests ready: {} loaded quest IDs resolved through engine lookup; raw form scan remains removed", g_questIDs.size());
 +		}
 +	}
 +
@@ -1233,7 +1237,7 @@ index 529cbcf..636f85a 100644
  		struct Keyed
  		{
  			int                type;  // rank in the mission menu (unknown types last)
-@@ -221,7 +364,8 @@ namespace Quests
+@@ -221,7 +368,8 @@ namespace Quests
  			Ui::QuestEntry     entry;
  		};
  		std::vector<Keyed> keyed;
@@ -1243,7 +1247,7 @@ index 529cbcf..636f85a 100644
  			const auto count = Read<std::uint32_t>(q, kObjCount);
  			const auto objs = Read<const void* const*>(q, kObjArray);
  			if (!objs || count == 0 || count > 1024) {
-@@ -229,15 +373,15 @@ namespace Quests
+@@ -229,15 +377,15 @@ namespace Quests
  			}
  			Ui::QuestEntry entry;
  			for (std::uint32_t k = 0; k < count; ++k) {
@@ -1262,7 +1266,7 @@ index 529cbcf..636f85a 100644
  				if (t.empty()) {
  					continue;
  				}
-@@ -293,27 +437,25 @@ namespace Quests
+@@ -293,27 +441,25 @@ namespace Quests
  
  	std::vector<Change> PollChanges(bool a_silent)
  	{
@@ -1297,7 +1301,7 @@ index 529cbcf..636f85a 100644
  				if (added && state == 0) {
  					continue;
  				}
-@@ -332,10 +474,10 @@ namespace Quests
+@@ -332,10 +478,10 @@ namespace Quests
  				} else if (now == 3 && was != 3) {
  					what = Tr("已失败：");
  				}
@@ -1310,7 +1314,7 @@ index 529cbcf..636f85a 100644
  				if (text.empty()) {
  					continue;
  				}
-@@ -348,11 +490,11 @@ namespace Quests
+@@ -348,11 +494,11 @@ namespace Quests
  			}
  		}
  		// a save load changes many objectives at once: record silently
@@ -1325,7 +1329,7 @@ index 529cbcf..636f85a 100644
  			changes.clear();
  		}
  		return changes;
-@@ -374,11 +516,11 @@ namespace Quests
+@@ -374,11 +520,11 @@ namespace Quests
  				return t;
  			}
  			for (std::uint32_t k = 0; k < count; ++k) {
@@ -1340,7 +1344,7 @@ index 529cbcf..636f85a 100644
  				if (text.empty()) continue;
  				(shown == 1 ? t.open : shown == 2 ? t.done : t.failed).push_back(std::move(text));
  			}
-@@ -588,6 +730,7 @@ namespace Quests
+@@ -588,6 +734,7 @@ namespace Quests
  	Refresh RefreshBoard(const std::string& a_board, std::uint32_t a_playerLocation)
  	{
  		Refresh      r;
@@ -1348,7 +1352,7 @@ index 529cbcf..636f85a 100644
  		const Board* board = nullptr;
  		for (const auto& b : kBoards) {
  			if (a_board == b.id) board = &b;
-@@ -642,9 +785,10 @@ namespace Quests
+@@ -642,9 +789,10 @@ namespace Quests
  
  	void LogBoards(const char* a_when)
  	{
@@ -1361,7 +1365,7 @@ index 529cbcf..636f85a 100644
  			if (!IsMission(q) || !(Read<std::uint32_t>(q, kQuestFlags) & 1)) continue;
  			const auto t = TallyOf(q);
  			auto&      c = counts[BoardOf(q)];
-@@ -657,23 +801,26 @@ namespace Quests
+@@ -657,23 +805,26 @@ namespace Quests
  
  	std::string Name(std::uint32_t a_formID)
  	{
@@ -1392,7 +1396,7 @@ index 529cbcf..636f85a 100644
  			if (!IsMission(q)) continue;
  			const auto t = TallyOf(q);
  			const bool open = t.open.empty() && t.done.empty() && t.failed.empty() && (Read<std::uint32_t>(q, kQuestFlags) & 1);
-@@ -740,9 +887,9 @@ namespace Quests
+@@ -740,9 +891,9 @@ namespace Quests
  
  	std::vector<Web::Block> Missions(const std::string& a_board)
  	{
@@ -1405,7 +1409,7 @@ index 529cbcf..636f85a 100644
  		const Board* board = nullptr;
  		for (const auto& b : kBoards) {
  			if (a_board == b.id) board = &b;
-@@ -753,7 +900,8 @@ namespace Quests
+@@ -753,7 +904,8 @@ namespace Quests
  			std::uint32_t id;
  		};
  		std::vector<Row> taken, open;
@@ -1415,7 +1419,7 @@ index 529cbcf..636f85a 100644
  			if (!IsMission(q) || (board && BoardOf(q) != board)) continue;
  			const auto t = TallyOf(q);
  			auto       name = MissionName(q);
-@@ -789,6 +937,7 @@ namespace Quests
+@@ -789,6 +941,7 @@ namespace Quests
  	std::vector<Web::Block> Mission(std::uint32_t a_formID)
  	{
  		std::vector<Web::Block> out;
@@ -1423,7 +1427,7 @@ index 529cbcf..636f85a 100644
  		auto*                   q = RE::TESForm::LookupByID(a_formID);
  		if (!q || Read<std::uint8_t>(q, 0x2E) != kQuestType) {
  			out.push_back(Web::Paragraph(Tr("这个任务已经下架。")));
-@@ -832,6 +981,7 @@ namespace Quests
+@@ -832,6 +985,7 @@ namespace Quests
  	// is only read for that byte, so a zeroed buffer stands in for it.
  	bool AcceptMission(std::uint32_t a_formID)
  	{
@@ -1431,7 +1435,7 @@ index 529cbcf..636f85a 100644
  		constexpr REL::ID kSendMissionAccepted{ 91763 };
  		auto*             q = RE::TESForm::LookupByID(a_formID);
  		if (!q || Read<std::uint8_t>(q, 0x2E) != kQuestType) {
-@@ -853,6 +1003,7 @@ namespace Quests
+@@ -853,6 +1007,7 @@ namespace Quests
  
  	bool SetTracked(std::uint32_t a_formID, bool a_tracked)
  	{
@@ -1458,7 +1462,7 @@ index f325082..b64b47f 100644
  
  	// Track / untrack a quest exactly like Papyrus Quest.SetActive (shows it in the HUD and on the compass).
 diff --git a/plugin/src/stats.cpp b/plugin/src/stats.cpp
-index 13caedd..bfa1aa6 100644
+index 13caedd..7223c8f 100644
 --- a/plugin/src/stats.cpp
 +++ b/plugin/src/stats.cpp
 @@ -17,6 +17,7 @@
@@ -1719,10 +1723,10 @@ index 13caedd..bfa1aa6 100644
 +			const auto* command = CaptainNamedForm("FTL_SeamlessCmd", 0x0A);
 +			float v = -1.0f, c = -1.0f;
 +			if (!CaptainReadAt(version, 0x48, v) || !CaptainReadAt(command, 0x48, c) || v != 11.0f || !std::isfinite(c)) {
-+				REX::INFO("captain 0.5.11: FTL guard version={} cmd={}", v, c);
++				REX::INFO("captain 0.5.11a: FTL guard version={} cmd={}", v, c);
 +				return "Cruise blocked: FTL idle state unavailable.";
 +			}
-+			REX::INFO("captain 0.5.11: FTL guard version={} cmd={}", v, c);
++			REX::INFO("captain 0.5.11a: FTL guard version={} cmd={}", v, c);
 +			if (c != 0.0f && c != 13.0f && c != 19.0f) return "Cruise blocked: FTL bridge command = " + std::to_string(c);
 +		}
 +		return {};
@@ -1741,14 +1745,14 @@ index 13caedd..bfa1aa6 100644
 +		float initiated = -99.0f, calculating = -99.0f;
 +		const bool initOk = CaptainNativeGravValue(ship, init, initiated);
 +		const bool calcOk = CaptainNativeGravValue(ship, calc, calculating);
-+		REX::INFO("captain 0.5.11: grav state ship={:08X} initiated={} calculation={} valid={}/{}", FormID(ship), initiated, calculating, initOk, calcOk);
++		REX::INFO("captain 0.5.11a: grav state ship={:08X} initiated={} calculation={} valid={}/{}", FormID(ship), initiated, calculating, initOk, calcOk);
 +		if (!initOk || !calcOk) return "Cruise blocked: native grav value read unavailable.";
 +		if (initiated != 0.0f && initiated != -1.0f) return "Cruise blocked: grav initiated value = " + std::to_string(initiated);
 +		if (calculating != 0.0f && calculating != -1.0f) return "Cruise blocked: grav calculation value = " + std::to_string(calculating);
 +		const auto guard = CaptainTransitionAndFTLGuard();
 +		if (!guard.empty()) return guard;
 +		if (initiated == -1.0f || calculating == -1.0f) {
-+			REX::INFO("captain 0.5.11: experimental negative idle accepted after independent native/transition/FTL checks");
++			REX::INFO("captain 0.5.11a: experimental negative idle accepted after independent native/transition/FTL checks");
 +		}
 +		return {};
 +	}
@@ -1789,9 +1793,9 @@ index 13caedd..bfa1aa6 100644
 +		if (command.empty()) return "Takeoff: ship identity unavailable.";
 +		// Documented ship native through console CF; the user verified this route
 +		// aboard the landed home ship. CF does not return an acceptance/result value.
-+		REX::INFO("captain 0.5.11: TAKEOFF dispatch {}", command);
++		REX::INFO("captain 0.5.11a: TAKEOFF dispatch {}", command);
 +		Console(command);
-+		REX::INFO("captain 0.5.11: TAKEOFF dispatched once; awaiting observed space state");
++		REX::INFO("captain 0.5.11a: TAKEOFF dispatched once; awaiting observed space state");
 +		return {};
 +	}
 +	CaptainTakeoff::Observation CaptainObserveTakeoff(std::uint32_t expectedShip, std::string& detail)
@@ -1878,9 +1882,9 @@ index 13caedd..bfa1aa6 100644
 +		switch(percent) { case 0:fraction="0.0";break; case 25:fraction="0.25";break; case 50:fraction="0.5";break; case 75:fraction="0.75";break; case 100:fraction="1.0";break; default:return "Invalid throttle order."; }
 +		char command[128]{};
 +		std::snprintf(command,sizeof(command),"%08X.cf \"SpaceshipReference.SetForwardVelocity\" %s",ship,fraction);
-+		REX::INFO("captain 0.5.11: THROTTLE dispatch {}",command);
++		REX::INFO("captain 0.5.11a: THROTTLE dispatch {}",command);
 +		Console(command);
-+		REX::INFO("captain 0.5.11: THROTTLE console returned; velocity not verified");
++		REX::INFO("captain 0.5.11a: THROTTLE console returned; velocity not verified");
 +		Stats::HudNotify("Throttle request sent; actual speed not verified.");
 +		return {};
 +	}
@@ -1943,7 +1947,7 @@ index 13caedd..bfa1aa6 100644
 +				}
 +			}
 +		}
-+		REX::INFO("captain 0.5.11: power request expectedShip={:08X} component={} before={} delta={} result={}", expectedShip, name, before, delta, message);
++		REX::INFO("captain 0.5.11a: power request expectedShip={:08X} component={} before={} delta={} result={}", expectedShip, name, before, delta, message);
 +		auto out = CaptainPowerStatus();
 +		out.push_back(Web::Note(message));
 +		return out;
@@ -1987,7 +1991,7 @@ index 13caedd..bfa1aa6 100644
 +		auto* ship = CaptainAboard();
 +		const auto idleError = CaptainIdleError(ship);
 +		if (!idleError.empty()) {
-+			REX::INFO("captain 0.5.11: cruise gate ship={:08X} body={:08X} reason={}", ship ? FormID(ship) : 0u, body, idleError);
++			REX::INFO("captain 0.5.11a: cruise gate ship={:08X} body={:08X} reason={}", ship ? FormID(ship) : 0u, body, idleError);
 +			return idleError;
 +		}
 +		shipId = FormID(ship); origin = CaptainStar(ship);
@@ -2031,23 +2035,23 @@ index 13caedd..bfa1aa6 100644
 +	}
 +	std::vector<Web::Block> CaptainCruiseList(bool systemMap)
 +	{
-+		REX::INFO("captain 0.5.11: indexed local discovery begin map={}", systemMap);
++		REX::INFO("captain 0.5.11a: indexed local discovery begin map={}", systemMap);
 +		auto* ship = CaptainAboard();
-+		REX::INFO("captain 0.5.11: aboard={}", ship != nullptr);
++		REX::INFO("captain 0.5.11a: aboard={}", ship != nullptr);
 +		if (!ship) return {Web::Paragraph("Board your home ship in space."), Web::Link("Back to cruise", "cruise")};
 +		std::uint32_t currentBody=0;
 +		using BodyFn = std::uint32_t* (*)(std::uint32_t*, void*);
-+		REX::INFO("captain 0.5.11: resolving ship body");
++		REX::INFO("captain 0.5.11a: resolving ship body");
 +		reinterpret_cast<BodyFn>(REL::ID(1015263).address())(&currentBody,ship);
-+		REX::INFO("captain 0.5.11: ship body={:08X}",currentBody);
++		REX::INFO("captain 0.5.11a: ship body={:08X}",currentBody);
 +		const auto star = CaptainStarOf(currentBody);
-+		REX::INFO("captain 0.5.11: ship star={:08X}", star);
++		REX::INFO("captain 0.5.11a: ship star={:08X}", star);
 +		if (!star || !CaptainValidStar(star)) return {Web::Paragraph("Current system unavailable."), Web::Link("Back to cruise", "cruise")};
 +		// Avoid scanning the live TESForm hash table, or resolving every planet through
 +		// native galaxy functions while a system transition may still be settling.
 +		const auto& index = CaptainBodyIndex();
 +		const auto& stars = CaptainStarIndex();
-+		REX::INFO("captain 0.5.11: master index bodies={} stars={}", index.size(), stars.size());
++		REX::INFO("captain 0.5.11a: master index bodies={} stars={}", index.size(), stars.size());
 +		const auto it = stars.find(star);
 +		std::uint32_t numeric = 0;
 +		if (star == 0x5E5CBu) numeric = 0; // Sol: observed numeric system ID
@@ -2063,7 +2067,7 @@ index 13caedd..bfa1aa6 100644
 +			bodies.emplace_back(CaptainFormName(id),id);
 +		}
 +		std::sort(bodies.begin(), bodies.end());
-+		REX::INFO("captain 0.5.11: indexed list star={:08X} numeric={:08X} matched={}", star, numeric, bodies.size());
++		REX::INFO("captain 0.5.11a: indexed list star={:08X} numeric={:08X} matched={}", star, numeric, bodies.size());
 +		std::vector<Web::Block> out{Web::Pair("Current system", CaptainFormName(star)), Web::Heading("Planets and moons")};
 +		const CaptainOrbits::Index* orbits = systemMap ? &index : nullptr;
 +		if (systemMap) {
@@ -2073,7 +2077,7 @@ index 13caedd..bfa1aa6 100644
 +				char hex[16]; std::snprintf(hex,sizeof(hex),"%08X",currentBody);
 +				out.push_back(Web::Pair("Current body target",std::string("@cc:cruise-go:")+hex));
 +			}
-+			REX::INFO("captain 0.5.11: current body candidate={:08X}",currentBody);
++			REX::INFO("captain 0.5.11a: current body candidate={:08X}",currentBody);
 +		}
 +		for (const auto& [name, id] : bodies) {
 +			char hex[16]; std::snprintf(hex,sizeof(hex),"%08X",id);
@@ -2173,7 +2177,7 @@ index 13caedd..bfa1aa6 100644
 +		if (!status || status() != 3 || !GetModuleHandleW(L"FTLSeamless.dll")) return "FTL and RemoteGravJump automatic mode must be active.";
 +		const auto idleError = CaptainIdleError(ship);
 +		if (!idleError.empty()) {
-+			REX::INFO("captain 0.5.11: jump gate ship={:08X} reason={}", shipId, idleError);
++			REX::INFO("captain 0.5.11a: jump gate ship={:08X} reason={}", shipId, idleError);
 +			return idleError;
 +		}
 +		if (reinterpret_cast<bool (*)()>(REL::ID(1016812).address())()) return "Disengage cruise first.";
@@ -2250,7 +2254,7 @@ index 419b596..344bdaf 100644
  	// player level (0 if the player is not ready); used for the level-up message
  	int PlayerLevel();
 diff --git a/plugin/src/ui.cpp b/plugin/src/ui.cpp
-index f845d6b..adba1ac 100644
+index f845d6b..b876e86 100644
 --- a/plugin/src/ui.cpp
 +++ b/plugin/src/ui.cpp
 @@ -13,6 +13,7 @@
@@ -2892,7 +2896,7 @@ index f845d6b..adba1ac 100644
 +				g_webDrawnKey.clear();
 +				g_webLinks.clear();
 +				g_sel.page = -1;
-+				Log("captain 0.5.11: default landing page opened (ship takeoff and throttle)");
++				Log("captain 0.5.11a: default landing page opened (ship takeoff and throttle)");
 +			} else {
 +				Log("captain: default landing page unavailable; showing app grid");
 +			}
