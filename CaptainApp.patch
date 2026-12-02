@@ -1,3 +1,608 @@
+diff --git a/plugin/src/captain_contacts.cpp b/plugin/src/captain_contacts.cpp
+new file mode 100644
+index 0000000..95d4ba3
+--- /dev/null
++++ b/plugin/src/captain_contacts.cpp
+@@ -0,0 +1,420 @@
++#include "pch.h"
++#include "captain_contacts.h"
++
++#include <array>
++#include <atomic>
++#include <chrono>
++#include <cmath>
++#include <cstring>
++#include <limits>
++#include <mutex>
++
++#ifndef NOMINMAX
++#define NOMINMAX
++#endif
++#ifndef WIN32_LEAN_AND_MEAN
++#define WIN32_LEAN_AND_MEAN
++#endif
++#include <windows.h>
++#ifdef ERROR
++#undef ERROR
++#endif
++#ifdef PAGE_READWRITE
++#undef PAGE_READWRITE
++#endif
++
++// Read-only compatibility bridge, Starfield 1.16.244. Feed names/Subscribe and
++// post-advance call sites match Starmap Cruise's archived StarfieldCruiseAdapter
++// and UiPostAdvanceHook. Native marker schema: RVA 16AA5E0 (ID 94476).
++// Native SystemState: vtable ID 447180, menu+1240 -> state, displayed STDT+A10.
++// All GFx values are temporary UI-thread values; only bounded copied text/IDs
++// cross to the game task. No form scan, nearby-ship scan, or encounter synthesis.
++namespace CaptainContacts
++{
++    namespace
++    {
++        using Clock = std::chrono::steady_clock;
++        using Value = RE::Scaleform::GFx::Value;
++        using Params = RE::Scaleform::GFx::FunctionHandler::Params;
++        constexpr const char* MapMenuName = "GalaxyStarMapMenu";
++        constexpr const char* MapFeed = "StarMapMenuData";
++        constexpr const char* MarkerFeed = "StarMapMenuMarkersData";
++        constexpr auto Settle = std::chrono::milliseconds(250);
++
++        std::atomic<bool> ready{false}, loading{false}, refreshPaused{false};
++        // Atomic pair: upper 32 bits are a generation, lower 32 bits the actual system.
++        // CAS prevents a delayed game-task result from restoring a pre-load system.
++        std::atomic<std::uint64_t> context{std::uint64_t(1)<<32}, movieSerial{1}, movieCreation{1};
++        std::uint32_t CurrentSystem() { return static_cast<std::uint32_t>(context.load(std::memory_order_acquire)); }
++        std::uint64_t NextContext(std::uint64_t old,std::uint32_t system) {
++            auto generation=std::uint32_t(old>>32)+1;
++            if (!generation) ++generation;
++            return (std::uint64_t(generation)<<32)|system;
++        }
++        std::mutex cacheMutex;
++        Cache cache;
++
++        template<class T> bool ReadAt(const void* ptr, std::size_t offset, T& out)
++        {
++            SIZE_T got = 0;
++            return ptr && ReadProcessMemory(GetCurrentProcess(),
++                reinterpret_cast<const void*>(reinterpret_cast<std::uintptr_t>(ptr) + offset),
++                &out, sizeof(T), &got) && got == sizeof(T);
++        }
++        std::uintptr_t Base() { return reinterpret_cast<std::uintptr_t>(GetModuleHandleW(nullptr)); }
++        bool Runtime()
++        {
++            const auto* module = reinterpret_cast<const void*>(Base());
++            std::uint32_t pe=0, signature=0, stamp=0, image=0;
++            return ReadAt(module,0x3c,pe) && pe<0x1000 && ReadAt(module,pe,signature) && signature==0x4550 &&
++                ReadAt(module,pe+8,stamp) && stamp==0x6A1E0C18 && ReadAt(module,pe+24+56,image) && image==0x089C2000 &&
++                REL::ID(99438).address()==Base()+0x1890C60 && REL::ID(447180).address()==Base()+0x4C9A410 &&
++                REL::ID(94476).address()==Base()+0x16AA5E0 && REL::ID(124608).address()==Base()+0x231F9B0;
++        }
++
++        struct MapIdentity
++        {
++            // Opaque comparison identities only; never dereferenced after return.
++            std::uintptr_t root=0, state=0;
++            std::uint32_t system=0;
++            friend bool operator==(const MapIdentity&,const MapIdentity&)=default;
++        };
++        MapIdentity ReadMapIdentity()
++        {
++            const auto* ui=RE::UI::GetSingleton();
++            const RE::BSFixedString name{MapMenuName};
++            if (!ui || !ui->IsMenuOpen(name)) return {};
++            const auto menu=ui->GetMenu(name);
++            if (!menu || !menu->uiMovie || !menu->uiMovie->asMovieRoot) return {};
++            MapIdentity out;
++            std::uintptr_t vtable=0;
++            if (!ReadAt(menu.get(),0x1240,out.state) || !out.state ||
++                !ReadAt(reinterpret_cast<const void*>(out.state),0,vtable) || vtable!=REL::ID(447180).address() ||
++                !ReadAt(reinterpret_cast<const void*>(out.state),0xA10,out.system) || !out.system) return {};
++            const auto* star=RE::TESForm::LookupByID(out.system);
++            std::uint8_t type=0;
++            if (!star || !ReadAt(star,0x2E,type) || type!=0xBF) return {};
++            out.root=reinterpret_cast<std::uintptr_t>(menu->uiMovie->asMovieRoot.get());
++            return out;
++        }
++
++        struct Capture
++        {
++            MapIdentity map;
++            std::uint64_t context=0, movie=0, token=0;
++            bool mapSubscribed=false, markersSubscribed=false, mapConfirmed=false;
++            Clock::time_point stableAt{}, nextRead{}, retryAt{};
++        } capture; // UI post-advance / UI callback thread only
++        std::uint64_t nextToken=0;
++        std::uint64_t budgetCreation=0;
++        std::uintptr_t budgetRoot=0;
++        unsigned subscriptions=0;
++        constexpr unsigned MaxSubscriptions=128;
++
++        bool Current(std::uint64_t token)
++        {
++            return ready.load(std::memory_order_acquire) && !loading.load(std::memory_order_acquire) &&
++                token && token==capture.token && capture.context==context.load(std::memory_order_acquire) &&
++                capture.movie==movieSerial.load(std::memory_order_acquire) &&
++                capture.map.system==CurrentSystem() &&
++                capture.map==ReadMapIdentity();
++        }
++        bool Member(Value& object,const char* name,Value& out)
++        {
++            return object.IsObject() && object.GetMember(name,&out);
++        }
++        bool UInt(Value& object,const char* name,std::uint32_t& out)
++        {
++            Value value;
++            if (!Member(object,name,value)) return false;
++            double number=0;
++            if (value.IsUInt()) number=value.GetUInt();
++            else if (value.IsInt()) number=value.GetInt();
++            else if (value.IsNumber()) number=value.GetNumber();
++            else return false;
++            if (!std::isfinite(number) || number<0 || number>std::numeric_limits<std::uint32_t>::max() || std::floor(number)!=number) return false;
++            out=static_cast<std::uint32_t>(number);
++            return true;
++        }
++        bool Boolean(Value& object,const char* name,bool& out)
++        {
++            Value value;
++            if (!Member(object,name,value) || !value.IsBoolean()) return false;
++            out=value.GetBoolean();
++            return true;
++        }
++        std::string Text(Value& object,const char* name)
++        {
++            Value value;
++            if (!Member(object,name,value) || !value.IsString()) return {};
++            const auto* text=value.GetString();
++            if (!text) return {};
++            const auto count=strnlen(text,MaxText+1);
++            return count<=MaxText ? std::string(text,count) : std::string{};
++        }
++        bool Payload(const Params& params,Value& data)
++        {
++            if (!params.args || !params.argCount) return false;
++            data=params.args[0];
++            Value inner;
++            if (Member(data,"data",inner)) data=inner;
++            return data.IsObject();
++        }
++
++        class Collector final : public Value::ArrayVisitor
++        {
++        public:
++            void Visit(std::uint32_t,const Value& value) override
++            {
++                if (++visited>MaxRows) { rowsOverflow=true; return; }
++                auto entry=value;
++                RawMarker raw;
++                if (!UInt(entry,"uBodyID",raw.id) || !UInt(entry,"uBodyType",raw.bodyType)) return;
++                // Keep bounded celestial identities as a same-payload witness,
++                // even if the user's display filter hides their labels/icons.
++                witness.Add(raw.id,raw.bodyType);
++                raw.visibilityKnown=Boolean(entry,"bMarkerVisible",raw.visible);
++                raw.filterKnown=Boolean(entry,"bMatchesFilter",raw.matchesFilter);
++                raw.discoveryKnown=Boolean(entry,"bMarkerDiscovered",raw.discovered);
++                raw.hiddenTextKnown=Boolean(entry,"bForceHideText",raw.hiddenText);
++                // Do not even copy hidden text out of the GFx payload.
++                if (raw.discoveryKnown && raw.discovered && raw.hiddenTextKnown && !raw.hiddenText) {
++                    raw.label=Text(entry,"sMarkerText");
++                    raw.quest=Text(entry,"sQuestTargetText");
++                }
++                if (auto contact=CopyVisible(raw)) {
++                    if (contacts.size()==MaxContacts) truncated=true;
++                    else contacts.push_back(std::move(*contact));
++                }
++            }
++            std::vector<Contact> contacts;
++            SystemWitness witness;
++            std::size_t visited=0;
++            bool truncated=false, rowsOverflow=false;
++        };
++        bool PayloadMatchesSystem(const Collector& collector,std::uint32_t system)
++        {
++            // uSystemLocationID in StarMapMenuData describes the player, not the
++            // displayed system. A planet/moon from this exact marker payload must
++            // independently agree with SystemState+A10. This rejects an old feed
++            // delivered during same-movie system changes instead of mislabelling
++            // remote encounters as local. No full form table is enumerated.
++            if (collector.rowsOverflow) return false;
++            return collector.witness.Matches(system,[](const auto id) -> std::uint32_t {
++                const auto* form=RE::TESForm::LookupByID(id);
++                std::uint8_t type=0;
++                if (!form || !ReadAt(form,0x2E,type) || type!=0xBA) return 0;
++                std::uint32_t actual=0;
++                using StarFn=std::uint32_t* (*)(std::uint32_t*,std::uint32_t);
++                reinterpret_cast<StarFn>(REL::ID(124608).address())(&actual,id);
++                return actual;
++            });
++        }
++        void ObserverFault()
++        {
++            if (!ready.exchange(false,std::memory_order_acq_rel)) return;
++            Invalidate(true);
++            REX::ERROR("captain 0.5.13: starmap contact observer stopped after UI exception");
++        }
++        class MapHandler final : public RE::Scaleform::GFx::FunctionHandler
++        {
++        public:
++            void Call(const Params& params) override
++            {
++                try { Observe(params); }
++                catch (...) { ObserverFault(); }
++            }
++        private:
++            void Observe(const Params& params)
++            {
++                const auto token=reinterpret_cast<std::uintptr_t>(params.userData);
++                if (!Current(token)) return;
++                Value data;
++                std::uint32_t view=0, system=0;
++                capture.mapConfirmed=Payload(params,data) && UInt(data,"iCurrentMenuView",view) && view==1 &&
++                    UInt(data,"uSystemLocationID",system) && system==capture.map.system && Current(token);
++            }
++        };
++        class MarkersHandler final : public RE::Scaleform::GFx::FunctionHandler
++        {
++        public:
++            void Call(const Params& params) override
++            {
++                try { Observe(params); }
++                catch (...) { ObserverFault(); }
++            }
++        private:
++            void Observe(const Params& params)
++            {
++                const auto token=reinterpret_cast<std::uintptr_t>(params.userData);
++                const auto now=Clock::now();
++                if (!Current(token) || !capture.mapConfirmed || now<capture.nextRead) return;
++                capture.nextRead=now+Settle;
++                Value data, markers, inner;
++                if (!Payload(params,data) || !Member(data,"aMarkersData",markers)) return;
++                if (Member(markers,"dataA",inner) && inner.IsArray()) markers=inner;
++                if (!markers.IsArray()) return;
++                Collector collector;
++                collector.contacts.reserve(MaxContacts);
++                markers.VisitElements(&collector,0,static_cast<std::int32_t>(MaxRows+1));
++                if (!Current(token) || !capture.mapConfirmed || !PayloadMatchesSystem(collector,capture.map.system) || !Current(token)) return;
++                std::lock_guard lock(cacheMutex);
++                // Recheck atomics inside the publication lock after copying.
++                if (capture.context!=context.load(std::memory_order_acquire) || loading.load(std::memory_order_acquire) ||
++                    capture.map.system!=CurrentSystem()) return;
++                cache.SetContext(capture.context,capture.map.system);
++                cache.Publish(capture.context,capture.map.system,std::move(collector.contacts),collector.truncated,
++                    std::chrono::duration_cast<std::chrono::milliseconds>(now.time_since_epoch()).count());
++            }
++        };
++
++        // The plugin cannot unload. Keep one initial reference for each callback
++        // throughout the process so movie teardown cannot delete its handler.
++        MapHandler* mapHandler=nullptr;
++        MarkersHandler* markersHandler=nullptr;
++
++        void ObserveFrame()
++        {
++            if (!ready.load(std::memory_order_acquire)) return;
++            const auto generation=context.load(std::memory_order_acquire);
++            const auto serial=movieSerial.load(std::memory_order_acquire);
++            const auto now=Clock::now();
++            const auto map=loading.load(std::memory_order_acquire)?MapIdentity{}:ReadMapIdentity();
++            const auto localSystem=CurrentSystem();
++            const auto created=movieCreation.load(std::memory_order_acquire);
++            if (map.root && (budgetRoot!=map.root || budgetCreation!=created)) {
++                budgetRoot=map.root; budgetCreation=created; subscriptions=0;
++                refreshPaused.store(false,std::memory_order_release);
++            }
++            if (map!=capture.map || generation!=capture.context || serial!=capture.movie) {
++                capture={};
++                capture.map=map; capture.context=generation; capture.movie=serial;
++                if (++nextToken==0) ++nextToken;
++                capture.token=nextToken;
++                capture.stableAt=now+Settle;
++            }
++            if (!map.root || !map.system || map.system!=localSystem || now<capture.stableAt || now<capture.retryAt ||
++                (capture.mapSubscribed && capture.markersSubscribed)) return;
++            // No verified Unsubscribe API is available. Old functions reject
++            // their token until movie teardown; cap even failed subscription
++            // attempts per actual created movie to bound that retained memory.
++            if (subscriptions>=MaxSubscriptions) {
++                refreshPaused.store(true,std::memory_order_release);
++                return;
++            }
++            const auto token=capture.token;
++            if (!Current(token)) return;
++            const auto* ui=RE::UI::GetSingleton();
++            const auto menu=ui?ui->GetMenu(RE::BSFixedString{MapMenuName}):nullptr;
++            if (!menu || !menu->uiMovie || !menu->uiMovie->asMovieRoot) return;
++            auto* root=menu->uiMovie->asMovieRoot.get();
++            Value manager;
++            if (!root->GetVariable(&manager,"Shared.AS3.Data.BSUIDataManager") || !manager.IsObject() || !Current(token)) return;
++            const bool subscribingMap=!capture.mapSubscribed;
++            Value args[2];
++            root->CreateString(&args[0],subscribingMap?MapFeed:MarkerFeed);
++            root->CreateFunction(&args[1],subscribingMap?static_cast<RE::Scaleform::GFx::FunctionHandler*>(mapHandler):markersHandler,
++                reinterpret_cast<void*>(static_cast<std::uintptr_t>(token)));
++            capture.retryAt=now+Settle; // no retry burst when another UI mod replaces the manager
++            if (!Current(token)) return;
++            ++subscriptions;
++            if (!manager.Invoke("Subscribe",nullptr,args,2) || !Current(token)) return;
++            if (subscribingMap) capture.mapSubscribed=true;
++            else capture.markersSubscribed=true;
++        }
++
++        using AdvanceFn=void* (*)(void*,void*,void*,void*);
++        std::array<AdvanceFn,2> originals{};
++        template<std::size_t Index> void* AfterAdvance(void* a,void* b,void* c,void* d)
++        {
++            void* result=originals[Index](a,b,c,d);
++            try { ObserveFrame(); }
++            catch (...) { ObserverFault(); }
++            return result;
++        }
++        void MovieCreated(RE::IMenu* menu)
++        {
++            if (menu && menu->menuName.c_str() && std::strcmp(menu->menuName.c_str(),MapMenuName)==0)
++            {
++                movieCreation.fetch_add(1,std::memory_order_acq_rel);
++                movieSerial.fetch_add(1,std::memory_order_acq_rel);
++            }
++        }
++        class Lifecycle final : public RE::BSTEventSink<RE::MenuOpenCloseEvent>
++        {
++        public:
++            RE::BSEventNotifyControl ProcessEvent(const RE::MenuOpenCloseEvent& event,RE::BSTEventSource<RE::MenuOpenCloseEvent>*) override
++            {
++                if (event.menuName==RE::BSFixedString{MapMenuName}) movieSerial.fetch_add(1,std::memory_order_acq_rel);
++                return RE::BSEventNotifyControl::kContinue;
++            }
++        } lifecycle;
++    }
++
++    void Install()
++    {
++        static bool attempted=false;
++        if (attempted) return;
++        attempted=true;
++        const auto* menus=SFSE::GetMenuInterface();
++        auto* ui=RE::UI::GetSingleton();
++        if (!Runtime() || !menus || !ui) {
++            REX::WARN("captain 0.5.13: vanilla starmap contacts unavailable on this runtime");
++            return;
++        }
++        constexpr std::array<std::size_t,2> offsets{0x228,0x2A1};
++        const auto base=REL::ID(99438).address();
++        // Chain either original or already-installed Cruise trampolines. Validate
++        // both sites before changing either; the native sites are 5-byte calls.
++        for (std::size_t i=0;i<offsets.size();++i) {
++            std::uint8_t opcode=0; std::int32_t displacement=0;
++            if (!ReadAt(reinterpret_cast<const void*>(base),offsets[i],opcode) || opcode!=0xE8 ||
++                !ReadAt(reinterpret_cast<const void*>(base),offsets[i]+1,displacement)) {
++                REX::WARN("captain 0.5.13: UI advance hook differs; contacts disabled");
++                return;
++            }
++            originals[i]=reinterpret_cast<AdvanceFn>(base+offsets[i]+5+displacement);
++        }
++        mapHandler=new MapHandler;
++        markersHandler=new MarkersHandler;
++        REL::GetTrampoline().write_call<5>(base+offsets[0],AfterAdvance<0>);
++        REL::GetTrampoline().write_call<5>(base+offsets[1],AfterAdvance<1>);
++        menus->Register(MovieCreated);
++        ui->RegisterSink<RE::MenuOpenCloseEvent>(&lifecycle);
++        ready.store(true,std::memory_order_release);
++        REX::INFO("captain 0.5.13: visible vanilla starmap contact observer ready");
++    }
++    bool Available() { return ready.load(std::memory_order_acquire); }
++    bool RefreshPaused() { return refreshPaused.load(std::memory_order_acquire); }
++    void Invalidate(bool isLoading)
++    {
++        loading.store(true,std::memory_order_release);
++        auto old=context.load(std::memory_order_acquire);
++        while (!context.compare_exchange_weak(old,NextContext(old,0),std::memory_order_acq_rel)) {}
++        loading.store(isLoading,std::memory_order_release);
++    }
++    std::uint64_t ContextVersion() { return context.load(std::memory_order_acquire); }
++    void SetCurrentSystem(std::uint32_t system,std::uint64_t expectedContext)
++    {
++        if (loading.load(std::memory_order_acquire) || static_cast<std::uint32_t>(expectedContext)==system) return;
++        context.compare_exchange_strong(expectedContext,NextContext(expectedContext,system),std::memory_order_acq_rel);
++    }
++    Snapshot Read()
++    {
++        std::lock_guard lock(cacheMutex);
++        const auto version=context.load(std::memory_order_acquire);
++        cache.SetContext(version,loading.load(std::memory_order_acquire)?0:static_cast<std::uint32_t>(version));
++        auto out=cache.Get();
++        if (version!=context.load(std::memory_order_acquire) || loading.load(std::memory_order_acquire)) return {};
++        return out;
++    }
++    std::optional<Contact> Find(std::uint64_t revision,std::uint32_t id,std::uint32_t type)
++    {
++        std::lock_guard lock(cacheMutex);
++        const auto version=context.load(std::memory_order_acquire);
++        cache.SetContext(version,loading.load(std::memory_order_acquire)?0:static_cast<std::uint32_t>(version));
++        auto out=cache.Find(revision,id,type);
++        if (version!=context.load(std::memory_order_acquire) || loading.load(std::memory_order_acquire)) return std::nullopt;
++        return out;
++    }
++}
+diff --git a/plugin/src/captain_contacts.h b/plugin/src/captain_contacts.h
+new file mode 100644
+index 0000000..cb5a58f
+--- /dev/null
++++ b/plugin/src/captain_contacts.h
+@@ -0,0 +1,22 @@
++#pragma once
++
++#include "captain_contacts_cache.h"
++
++namespace CaptainContacts
++{
++    // Install once at PostDataLoad. Observation occurs only after the actual
++    // starmap movie advances; this never opens a menu or issues a travel command.
++    void Install();
++    bool Available();
++    bool RefreshPaused();
++
++    // Load-event callbacks: atomics only. Invalidates old callbacks and cache
++    // immediately, including a same-system quickload.
++    void Invalidate(bool loading);
++
++    // Game task: update the player's actual system, not the map selection.
++    std::uint64_t ContextVersion();
++    void SetCurrentSystem(std::uint32_t system, std::uint64_t expectedContext);
++    Snapshot Read();
++    std::optional<Contact> Find(std::uint64_t revision, std::uint32_t id, std::uint32_t type);
++}
+diff --git a/plugin/src/captain_contacts_cache.h b/plugin/src/captain_contacts_cache.h
+new file mode 100644
+index 0000000..bfca335
+--- /dev/null
++++ b/plugin/src/captain_contacts_cache.h
+@@ -0,0 +1,145 @@
++#pragma once
++
++#include <algorithm>
++#include <cstdint>
++#include <optional>
++#include <string>
++#include <string_view>
++#include <utility>
++#include <vector>
++
++// Plain copied data only. The caller serializes access; no game/GFx pointer, value,
++// handle, position, or guessed destination survives a marker callback.
++namespace CaptainContacts
++{
++    constexpr std::size_t MaxRows = 512;
++    constexpr std::size_t MaxContacts = 128;
++    constexpr std::size_t MaxText = 256;
++
++    struct RawMarker
++    {
++        std::uint32_t id = 0, bodyType = 0;
++        std::string label, quest;
++        bool visibilityKnown = false, visible = false;
++        bool filterKnown = false, matchesFilter = false;
++        bool discoveryKnown = false, discovered = false;
++        bool hiddenTextKnown = false, hiddenText = true;
++    };
++
++    struct Contact
++    {
++        std::uint32_t id = 0, bodyType = 0;
++        std::string label, quest;
++        bool identified = false;
++        friend bool operator==(const Contact&, const Contact&) = default;
++    };
++
++    inline bool CleanText(std::string_view text)
++    {
++        if (text.empty() || text.size() > MaxText) return false;
++        // Keep the game's UTF-8 bytes intact; reject embedded controls/formatting.
++        return std::none_of(text.begin(), text.end(), [](unsigned char ch) {
++            return ch < 0x20 || ch == 0x7f;
++        });
++    }
++
++    inline std::optional<Contact> CopyVisible(const RawMarker& raw)
++    {
++        // Native body types 2/3 are planet/moon; 0/1 are not encounter entries.
++        // Other types keep their native identity without guessing ship/station kind.
++        if (!raw.id || raw.bodyType < 4 || !raw.visibilityKnown || !raw.visible ||
++            !raw.filterKnown || !raw.matchesFilter) return std::nullopt;
++        Contact out{raw.id, raw.bodyType, "Unidentified contact", {}, false};
++        // Visibility is distinct from discovery. Never expose a hidden or
++        // undiscovered object's underlying name/quest via the tablet.
++        if (raw.discoveryKnown && raw.discovered && raw.hiddenTextKnown &&
++            !raw.hiddenText && CleanText(raw.label)) {
++            out.identified = true;
++            out.label = raw.label;
++            if (CleanText(raw.quest)) out.quest = raw.quest;
++        }
++        return out;
++    }
++
++    struct SystemWitness
++    {
++        std::vector<std::uint32_t> bodies;
++        bool overflow=false;
++        void Add(std::uint32_t id,std::uint32_t type)
++        {
++            if (!id || (type!=2 && type!=3) || std::find(bodies.begin(),bodies.end(),id)!=bodies.end()) return;
++            if (bodies.size()==64) { overflow=true; return; }
++            bodies.push_back(id);
++        }
++        template<class Resolve> bool Matches(std::uint32_t system,Resolve resolve) const
++        {
++            if (!system || overflow || bodies.empty()) return false;
++            return std::all_of(bodies.begin(),bodies.end(),[&](auto id){return resolve(id)==system;});
++        }
++    };
++
++    struct Snapshot
++    {
++        std::uint64_t context = 0, revision = 0;
++        std::uint32_t system = 0;
++        std::int64_t observedMilliseconds = 0;
++        bool observed = false, truncated = false;
++        std::vector<Contact> contacts;
++    };
++
++    class Cache
++    {
++    public:
++        void SetContext(std::uint64_t context, std::uint32_t system)
++        {
++            if (snapshot_.context == context && snapshot_.system == system) return;
++            snapshot_ = {};
++            snapshot_.context = context;
++            snapshot_.system = system;
++            snapshot_.revision = NextRevision();
++        }
++
++        bool Publish(std::uint64_t context, std::uint32_t system,
++                     std::vector<Contact> contacts, bool truncated, std::int64_t now)
++        {
++            if (!context || !system || context != snapshot_.context ||
++                system != snapshot_.system || now < 0) return false;
++            if (contacts.size() > MaxContacts) {
++                contacts.resize(MaxContacts);
++                truncated = true;
++            }
++            std::sort(contacts.begin(), contacts.end(), [](const auto& a, const auto& b) {
++                return a.id == b.id ? a.bodyType < b.bodyType : a.id < b.id;
++            });
++            contacts.erase(std::unique(contacts.begin(), contacts.end(), [](const auto& a, const auto& b) {
++                return a.id == b.id && a.bodyType == b.bodyType;
++            }), contacts.end());
++            std::sort(contacts.begin(), contacts.end(), [](const auto& a, const auto& b) {
++                return a.label == b.label ? a.id < b.id : a.label < b.label;
++            });
++            if (!snapshot_.observed || snapshot_.contacts != contacts || snapshot_.truncated != truncated)
++                snapshot_.revision = NextRevision();
++            snapshot_.observed = true;
++            snapshot_.truncated = truncated;
++            snapshot_.observedMilliseconds = now;
++            snapshot_.contacts = std::move(contacts);
++            return true;
++        }
++
++        const Snapshot& Get() const { return snapshot_; }
++
++        std::optional<Contact> Find(std::uint64_t revision, std::uint32_t id, std::uint32_t type) const
++        {
++            if (!snapshot_.observed || revision != snapshot_.revision) return std::nullopt;
++            const auto it = std::find_if(snapshot_.contacts.begin(), snapshot_.contacts.end(), [&](const auto& c) {
++                return c.id == id && c.bodyType == type;
++            });
++            return it == snapshot_.contacts.end() ? std::nullopt : std::optional<Contact>(*it);
++        }
++
++    private:
++        std::uint64_t NextRevision() { if (++revision_ == 0) ++revision_; return revision_; }
++        std::uint64_t revision_ = 0;
++        Snapshot snapshot_;
++    };
++}
 diff --git a/plugin/src/captain_families.h b/plugin/src/captain_families.h
 new file mode 100644
 index 0000000..24b0f2a
@@ -809,12 +1414,56 @@ index 0000000..e40faef
 +        return goal.Acquire(pilot, ship) ? goal.CancelMatching(requestID) : CancelResult::Unavailable;
 +    }
 +}
+diff --git a/plugin/src/captain_patrol_marker.h b/plugin/src/captain_patrol_marker.h
+new file mode 100644
+index 0000000..be8d269
+--- /dev/null
++++ b/plugin/src/captain_patrol_marker.h
+@@ -0,0 +1,38 @@
++#pragma once
++
++#include <cstdint>
++
++namespace CaptainPatrolMarker
++{
++    // Verified in Starfield 1.16.244's built-in form initializer: 0x5A4FFF
++    // looks up 0x3B and requires STAT (0x29). Its creation branch assigns
++    // that same ID, the name "XMarker", and MarkerX.nif. This is the engine's
++    // built-in base form, not a load-order-dependent mod record.
++    inline constexpr std::uint32_t kXMarkerFormID = 0x0000003B;
++
++    template <class Form, class IsStatic>
++    bool IsCanonical(const Form* form, IsStatic isStatic)
++    {
++        return form && form->GetFormID() == kXMarkerFormID && isStatic(form) &&
++            !form->IsCreated() && !form->IsDeleted();
++    }
++
++    // Resolve afresh on the guarded game task; do not cache native pointers.
++    // The form-ID and editor-ID tables are separate in this runtime. Numeric
++    // lookup avoids requiring an editor-ID entry for this built-in static.
++    // The optional name fallback must identify the SAME canonical form. If
++    // numeric lookup finds an invalid record, fail closed instead of replacing
++    // it with a different object that happens to have the name "XMarker".
++    template <class Form, class IsCurrent, class LookupID, class LookupName, class IsStatic>
++    Form* Resolve(IsCurrent isCurrent, LookupID lookupID, LookupName lookupName, IsStatic isStatic)
++    {
++        if (!isCurrent()) return nullptr;
++        auto* form = lookupID(kXMarkerFormID);
++        if (!isCurrent()) return nullptr;
++        if (!form) {
++            form = lookupName();
++            if (!isCurrent()) return nullptr;
++        }
++        return IsCanonical(form, isStatic) && isCurrent() ? form : nullptr;
++    }
++}
 diff --git a/plugin/src/captain_patrol_native.h b/plugin/src/captain_patrol_native.h
 new file mode 100644
-index 0000000..251a51c
+index 0000000..f4581a1
 --- /dev/null
 +++ b/plugin/src/captain_patrol_native.h
-@@ -0,0 +1,519 @@
+@@ -0,0 +1,525 @@
 +#pragma once
 +
 +// Starfield 1.16.244 only. Call on the same game task that owns the patrol
@@ -830,6 +1479,7 @@ index 0000000..251a51c
 +#include "RE/V/Variable.h"
 +#include "RE/V/VirtualMachine.h"
 +#include "captain_patrol_cancel.h"
++#include "captain_patrol_marker.h"
 +
 +#include <array>
 +#include <cmath>
@@ -1089,9 +1739,14 @@ index 0000000..251a51c
 +                                 Marker& output, std::string& error)
 +        {
 +            if (!Current(guard)) return Fail(error, "Patrol: save changed before marker creation.");
-+            auto* markerBase = RE::TESForm::LookupByEditorID(RE::BSFixedString("XMarker"));
-+            if (!markerBase || markerBase->GetFormType() != RE::FormType::kSTAT || markerBase->IsCreated())
-+                return Fail(error, "Patrol: the XMarker base form is unavailable.");
++            auto* markerBase = CaptainPatrolMarker::Resolve<RE::TESForm>(
++                [&guard] { return Current(guard); },
++                [](std::uint32_t id) { return RE::TESForm::LookupByID(id); },
++                [] { return RE::TESForm::LookupByEditorID(RE::BSFixedString("XMarker")); },
++                [](const RE::TESForm* form) { return form->GetFormType() == RE::FormType::kSTAT; });
++            if (!Current(guard)) return Fail(error, "Patrol: save changed while resolving its marker base.");
++            if (!markerBase)
++                return Fail(error, "Patrol: built-in XMarker 0000003B is unavailable or invalid.");
 +            auto* vm = RE::BSScript::Internal::VirtualMachine::GetSingleton();
 +            if (!vm) return Fail(error, "Patrol: the game script VM is unavailable.");
 +            RE::NiPointer<RE::TESObjectREFR> keepShip(ship);
@@ -1590,6 +2245,81 @@ index 0000000..26bb561
 +		return std::string(text, static_cast<std::size_t>(size));
 +	}
 +}
+diff --git a/plugin/src/captain_ui_navigation.h b/plugin/src/captain_ui_navigation.h
+new file mode 100644
+index 0000000..d5b38d1
+--- /dev/null
++++ b/plugin/src/captain_ui_navigation.h
+@@ -0,0 +1,69 @@
++#pragma once
++
++#include <chrono>
++#include <cstddef>
++#include <limits>
++#include <span>
++
++// CPU-only input helpers. No engine reads, input injection, or frame-dependent timers.
++namespace CaptainUi
++{
++	struct Cell
++	{
++		int x = 0, y = 0, w = 0, h = 0;
++	};
++	enum class Direction { Up, Down, Left, Right };
++
++	// Stay in the same row for Left/Right. Up/Down choose the closest row, then the
++	// nearest column in it, including a short final row. Edges do not wrap.
++	inline int Step(std::span<const Cell> cells, int selected, Direction direction)
++	{
++		if (cells.empty()) return -1;
++		if (selected < 0 || selected >= int(cells.size())) return 0;
++		const auto& from = cells[std::size_t(selected)];
++		const bool vertical = direction == Direction::Up || direction == Direction::Down;
++		const int sign = direction == Direction::Up || direction == Direction::Left ? -1 : 1;
++		int result = selected;
++		long long best = std::numeric_limits<long long>::max();
++		for (std::size_t i = 0; i < cells.size(); ++i) {
++			const auto& to = cells[i];
++			const int primary = vertical ? to.y - from.y : to.x - from.x;
++			if (primary * sign <= 0 || (!vertical && to.y != from.y)) continue;
++			const int cross = vertical ? (to.x * 2 + to.w) - (from.x * 2 + from.w) : 0;
++			const long long score = static_cast<long long>(primary * sign) * 1000000LL + (cross < 0 ? -cross : cross);
++			if (score < best) { best = score; result = int(i); }
++		}
++		return result;
++	}
++
++	class RepeatKey
++	{
++	public:
++		using Clock = std::chrono::steady_clock;
++		bool Poll(bool down, bool enabled, bool repeat, Clock::time_point now)
++		{
++			const bool edge = down && !wasDown_;
++			wasDown_ = down;
++			if (!down || !enabled) { armed_ = false; return false; }
++			if (edge) {
++				armed_ = true;
++				next_ = now + std::chrono::milliseconds(320);
++				return true;
++			}
++			if (!armed_ || !repeat || now < next_) return false;
++			// One move per poll after a stall; never replay a backlog of repeats.
++			next_ = now + std::chrono::milliseconds(90);
++			return true;
++		}
++	private:
++		bool wasDown_ = false, armed_ = false;
++		Clock::time_point next_{};
++	};
++
++	inline std::chrono::microseconds WriteInterval(bool dirty, bool moving, bool camera)
++	{
++		// A changed state takes the next eligible submission, with a minimum 8 ms interval
++		// between uploads. Animation, camera and idle retain their own budgets.
++		return std::chrono::microseconds(dirty ? 8000 : moving ? 16000 : camera ? 40000 : 66000);
++	}
++}
 diff --git a/plugin/src/captain_undock.h b/plugin/src/captain_undock.h
 new file mode 100644
 index 0000000..d011b16
@@ -1650,18 +2380,26 @@ index 991f3d4..064faa9 100644
  			{ "飞船中继", "Ship relay" },
  			{ "城市网络", "City network" },
 diff --git a/plugin/src/main.cpp b/plugin/src/main.cpp
-index 376e2bd..902a415 100644
+index 376e2bd..c02fc5c 100644
 --- a/plugin/src/main.cpp
 +++ b/plugin/src/main.cpp
-@@ -38,6 +38,7 @@
+@@ -32,12 +32,15 @@
+ #include "ui.h"
+ #include "quests.h"
+ #include "stats.h"
++#include "captain_contacts.h"
+ #include "ledger.h"
+ #include "feed.h"
+ #include "net.h"
  #include "ssnn.h"
  #include "viewprobe.h"
  #include "battery.h"
 +#include "captain_undock.h"
++#include "captain_ui_navigation.h"
  
  #include <algorithm>
  #include <array>
-@@ -274,14 +275,18 @@ namespace
+@@ -274,14 +277,18 @@ namespace
  		using UF = RE::USER_EVENT_FLAG;
  		using OF = RE::OTHER_EVENT_FLAG;
  		const auto user = UF::Fighting | UF::Sneaking | UF::Jumping;
@@ -1685,8 +2423,12 @@ index 376e2bd..902a415 100644
  	}
  
  	// controller rumble, if enabled in the Settings app
-@@ -342,6 +347,32 @@ namespace
- 	std::array<bool, 6>                g_navDown{};
+@@ -339,9 +346,35 @@ namespace
+ 	bool                               g_preloaded = false;  // current model shown once (see QueuePreloadOpen)
+ 	int                                g_refusedCloses = 0;  // closes refused in a row (outside game menus)
+ 	bool                               g_openKeyDown = false;
+-	std::array<bool, 6>                g_navDown{};
++	std::array<CaptainUi::RepeatKey, 5> g_navKeys{};
  	constexpr std::size_t              kStepPhotoMode = 99;  // Step::binding value: open the game's photo mode
  	constexpr std::size_t              kStepAcceptMission = 98;  // Step::binding value: accept g_acceptQuest
 +	constexpr std::size_t              kStepCaptainJump = 97;
@@ -1718,7 +2460,7 @@ index 376e2bd..902a415 100644
  	std::uint32_t                      g_acceptQuest = 0;
  	std::uint32_t                      g_acceptWatch = 0;  // accepted remotely: track it once its objectives show
  	std::chrono::steady_clock::time_point g_acceptUntil{};
-@@ -355,6 +386,120 @@ namespace
+@@ -355,6 +388,123 @@ namespace
  		std::size_t                           binding;
  	};
  	std::deque<Step> g_steps;
@@ -1744,9 +2486,11 @@ index 376e2bd..902a415 100644
 +			const bool loading = event.opType == Op::kLoadMostRecent || event.opType == Op::kQuickload ||
 +			                     event.opType == Op::kLoad || event.opType == Op::kLoadNamedFile;
 +			if (loading && event.status == Status::kBegin) {
++				CaptainContacts::Invalidate(true);
 +				g_captainLoadingSave.store(true, std::memory_order_release);
 +				g_captainLoadEpoch.fetch_add(1, std::memory_order_acq_rel);
 +			} else if (loading && (event.status == Status::kLoadSucceeded || event.status == Status::kFailed || event.status == Status::kLoadDispatchRefused)) {
++				CaptainContacts::Invalidate(false);
 +				g_captainLoadEpoch.fetch_add(1, std::memory_order_acq_rel);
 +				g_captainLoadingSave.store(false, std::memory_order_release);
 +			}
@@ -1758,6 +2502,7 @@ index 376e2bd..902a415 100644
 +	public:
 +		RE::BSEventNotifyControl ProcessEvent(const RE::TESLoadGameEvent&, RE::BSTEventSource<RE::TESLoadGameEvent>*) override
 +		{
++			CaptainContacts::Invalidate(false);
 +			g_captainLoadEpoch.fetch_add(1, std::memory_order_acq_rel);
 +			g_captainLoadingSave.store(false, std::memory_order_release);
 +			return RE::BSEventNotifyControl::kContinue;
@@ -1772,13 +2517,13 @@ index 376e2bd..902a415 100644
 +		auto* operations = RE::SaveLoadEvent::GetEventSource();
 +		auto* loaded = RE::TESLoadGameEvent::GetEventSource();
 +		if (!operations || !loaded) {
-+			REX::ERROR("captain 0.5.12: save-load observers unavailable; remote flight orders disabled");
++			REX::ERROR("captain 0.5.13: save-load observers unavailable; remote flight orders disabled");
 +			return;
 +		}
 +		operations->RegisterSink(&g_captainSaveLoadSink);
 +		loaded->RegisterSink(&g_captainLoadedSink);
 +		g_captainLoadObserversReady = true;
-+		REX::INFO("captain 0.5.12: save-load observers ready");
++		REX::INFO("captain 0.5.13: save-load observers ready");
 +	}
 +	bool CaptainOrderCurrent(std::uint64_t epoch)
 +	{
@@ -1794,7 +2539,7 @@ index 376e2bd..902a415 100644
 +		g_captainThrottlePercent = -1;
 +		std::erase_if(g_steps, [](const Step& step) { return step.binding == kStepCaptainThrottle; });
 +		g_captainThrottleDetail = detail;
-+		if (active) REX::INFO("captain 0.5.12: THROTTLE hold released after {} updates: {}", g_captainThrottleDispatches, detail);
++		if (active) REX::INFO("captain 0.5.13: THROTTLE hold released after {} updates: {}", g_captainThrottleDispatches, detail);
 +		g_captainThrottleDispatches = 0;
 +	}
 +	std::string StopCaptainPatrol(CaptainPatrol::StopReason reason, const std::string& detail, bool forget = false)
@@ -1808,7 +2553,7 @@ index 376e2bd..902a415 100644
 +		g_captainPatrolDetail = detail;
 +		if (forget) Stats::CaptainForgetPatrol();
 +		else if (const auto cleanup = Stats::CaptainEndPatrol(); !cleanup.empty()) g_captainPatrolDetail += " " + cleanup;
-+		if (active) REX::INFO("captain 0.5.12: PATROL stopped: {}", g_captainPatrolDetail);
++		if (active) REX::INFO("captain 0.5.13: PATROL stopped: {}", g_captainPatrolDetail);
 +		return g_captainPatrolDetail;
 +	}
 +	void ClearCaptainFlightOrders(const char* reason)
@@ -1834,12 +2579,12 @@ index 376e2bd..902a415 100644
 +		g_captainCourseSent = false;
 +		g_captainPadChecks = 0;
 +		Ui::ClearCaptainCommand();
-+		if (active || removed) REX::INFO("captain 0.5.12: pending orders/checks cleared: {}", reason);
++		if (active || removed) REX::INFO("captain 0.5.13: pending orders/checks cleared: {}", reason);
 +	}
  
  	// last successful open / close; the next one waits until its animation is over
  	constexpr auto                        kActionGap = std::chrono::milliseconds(2500);
-@@ -366,7 +511,7 @@ namespace
+@@ -366,7 +516,7 @@ namespace
  	// A game menu that takes the controls is up (pause menu, console, ...). The phone ignores its keys and buttons
  	// then: B closes the pause menu and must not also put the phone away (the engine refuses the close while the menu
  	// is up, which looked like a stale phone and gave the controls back with the phone still in hand).
@@ -1848,7 +2593,7 @@ index 376e2bd..902a415 100644
  	{
  		static const RE::BSFixedString kMenus[] = { "PauseMenu", "Console", "MessageBoxMenu", "LoadingMenu", "DataMenu",
  			"InventoryMenu", "MainMenu", "PhotoModeMenu", "DialogueMenu", "BarterMenu", "ContainerMenu",
-@@ -376,7 +521,7 @@ namespace
+@@ -376,7 +526,7 @@ namespace
  		static auto next = std::chrono::steady_clock::time_point{};
  		static bool open = false;
  		const auto  now = std::chrono::steady_clock::now();
@@ -1857,7 +2602,7 @@ index 376e2bd..902a415 100644
  		next = now + std::chrono::milliseconds(50);
  		open = false;
  		if (auto* ui = RE::UI::GetSingleton()) {
-@@ -390,6 +535,211 @@ namespace
+@@ -390,6 +540,211 @@ namespace
  		return open;
  	}
  
@@ -1895,10 +2640,10 @@ index 376e2bd..902a415 100644
 +		++g_captainThrottleDispatches;
 +		if (g_captainThrottleDispatches == 1) {
 +			g_captainThrottleDetail = "Holding " + std::to_string(order.percent) + "%";
-+			REX::INFO("captain 0.5.12: THROTTLE hold started ship={:08X} target={}pct interval=500ms", order.ship, order.percent);
++			REX::INFO("captain 0.5.13: THROTTLE hold started ship={:08X} target={}pct interval=500ms", order.ship, order.percent);
 +			Stats::HudNotify("Throttle hold: " + std::to_string(order.percent) + "%.");
 +		} else if (g_captainThrottleDispatches % 60 == 0) {
-+			REX::INFO("captain 0.5.12: THROTTLE hold ongoing ship={:08X} target={}pct updates={}", order.ship, order.percent, g_captainThrottleDispatches);
++			REX::INFO("captain 0.5.13: THROTTLE hold ongoing ship={:08X} target={}pct updates={}", order.ship, order.percent, g_captainThrottleDispatches);
 +		}
 +	}
 +
@@ -1948,10 +2693,10 @@ index 376e2bd..902a415 100644
 +			++g_captainPatrolLegs;
 +			g_captainPatrolDetail = "Patrolling";
 +			if (g_captainPatrolLegs == 1) {
-+				REX::INFO("captain 0.5.12: PATROL started ship={:08X} radius=2500m speed=0.5", order.ship);
++				REX::INFO("captain 0.5.13: PATROL started ship={:08X} radius=2500-space-units speed=0.5", order.ship);
 +				Stats::HudNotify("Local patrol started.");
 +			} else if (order.waypoint == 0) {
-+				REX::INFO("captain 0.5.12: PATROL lap {} ship={:08X}", g_captainPatrol.Laps() + 1, order.ship);
++				REX::INFO("captain 0.5.13: PATROL lap {} ship={:08X}", g_captainPatrol.Laps() + 1, order.ship);
 +			}
 +		}
 +		const auto result = g_captainPatrol.TickDistance(Context::Ready, order.ship, order.star, epoch,
@@ -2002,10 +2747,10 @@ index 376e2bd..902a415 100644
 +		if (!CaptainOrderCurrent(g_captainUndockWatch.Epoch())) { g_captainUndockWatch.Reset(); return; }
 +		const auto result = g_captainUndockWatch.Observe(observation, g_captainLoadEpoch.load(std::memory_order_acquire), now);
 +		if (result == CaptainUndock::Result::Confirmed) {
-+			REX::INFO("captain 0.5.12: UNDOCK observed ship {:08X} undocked (3 stable samples)", ship);
++			REX::INFO("captain 0.5.13: UNDOCK observed ship {:08X} undocked (3 stable samples)", ship);
 +			Stats::HudNotify("Home ship is undocked.");
 +		} else if (result == CaptainUndock::Result::TimedOut) {
-+			REX::WARN("captain 0.5.12: UNDOCK not confirmed within 60 seconds");
++			REX::WARN("captain 0.5.13: UNDOCK not confirmed within 60 seconds");
 +			if (!GameMenuOpen()) Stats::HudNotify("Undock was not confirmed.");
 +		}
 +	}
@@ -2014,8 +2759,8 @@ index 376e2bd..902a415 100644
 +	{
 +		if (g_captainLoadingSave.load(std::memory_order_acquire) || GameMenuOpen()) return;
 +		const auto state = Stats::CaptainReadCruiseState();
-+		if (state.available) REX::INFO("captain 0.5.12: PAD cruise {} open={} active={} course={:08X}", phase, g_open, state.active, state.course);
-+		else REX::INFO("captain 0.5.12: PAD cruise {} status unavailable", phase);
++		if (state.available) REX::INFO("captain 0.5.13: PAD cruise {} open={} active={} course={:08X}", phase, g_open, state.active, state.course);
++		else REX::INFO("captain 0.5.13: PAD cruise {} status unavailable", phase);
 +	}
 +	void ObserveCaptainPadCruise()
 +	{
@@ -2042,7 +2787,7 @@ index 376e2bd..902a415 100644
 +			if (GameMenuOpen() || g_captainLoadingSave.load(std::memory_order_acquire)) detail = "game menu or save load active";
 +			else state = Stats::CaptainObserveTakeoff(ship, detail);
 +			if (detail != g_captainTakeoffLastDetail) {
-+				REX::INFO("captain 0.5.12: TAKEOFF observation ship={:08X}: {}", ship, detail);
++				REX::INFO("captain 0.5.13: TAKEOFF observation ship={:08X}: {}", ship, detail);
 +				g_captainTakeoffLastDetail = std::move(detail);
 +			}
 +		}
@@ -2051,25 +2796,25 @@ index 376e2bd..902a415 100644
 +		if (!CaptainOrderCurrent(g_captainTakeoffWatch.Epoch())) {
 +			g_captainTakeoffWatch.Reset();
 +			g_captainTakeoffLastDetail.clear();
-+			REX::INFO("captain 0.5.12: TAKEOFF observation cancelled during save load");
++			REX::INFO("captain 0.5.13: TAKEOFF observation cancelled during save load");
 +			return;
 +		}
 +		const auto result = g_captainTakeoffWatch.Observe(state, g_captainLoadEpoch.load(std::memory_order_acquire), now);
 +		if (result == CaptainTakeoff::Result::Confirmed) {
-+			REX::INFO("captain 0.5.12: TAKEOFF observed home ship {:08X} in space (3 stable samples)", ship);
++			REX::INFO("captain 0.5.13: TAKEOFF observed home ship {:08X} in space (3 stable samples)", ship);
 +			Stats::HudNotify("Home ship is now in space.");
 +		} else if (result == CaptainTakeoff::Result::TimedOut) {
-+			REX::WARN("captain 0.5.12: TAKEOFF not confirmed within 60 seconds; last observation: {}", g_captainTakeoffLastDetail);
++			REX::WARN("captain 0.5.13: TAKEOFF not confirmed within 60 seconds; last observation: {}", g_captainTakeoffLastDetail);
 +			if (!GameMenuOpen()) Stats::HudNotify("Takeoff was not confirmed.");
 +		} else if (result == CaptainTakeoff::Result::Cancelled) {
-+			REX::INFO("captain 0.5.12: TAKEOFF observation cancelled (save or ship context changed)");
++			REX::INFO("captain 0.5.13: TAKEOFF observation cancelled (save or ship context changed)");
 +		}
 +	}
 +
  	void QueuePreloadOpen()
  	{
  		using namespace std::chrono_literals;
-@@ -473,7 +823,9 @@ namespace
+@@ -473,7 +828,9 @@ namespace
  	// Returns true when the engine performed the action.
  	bool Perform(const Binding& a_b)
  	{
@@ -2079,7 +2824,7 @@ index 376e2bd..902a415 100644
  		REX::INFO("{} ({:08X}) -> PerformAction returned {}", a_b.name, a_b.formID, ok);
  		if (ok || a_b.formID == 0x0001901F) {
  			g_refusedCloses = 0;
-@@ -489,6 +841,11 @@ namespace
+@@ -489,6 +846,11 @@ namespace
  			Screen::SetActive(g_open);
  			Camera::SetActive(g_open);
  			BlockGameInput(g_open);
@@ -2091,7 +2836,7 @@ index 376e2bd..902a415 100644
  		} else if (g_open && a_b.formID != 0x0001901F && GameMenuOpen()) {
  			// a menu is up: the close comes again once it can run
  			REX::INFO("phone: close refused while a game menu is open; trying again in 1 s");
-@@ -679,7 +1036,7 @@ namespace
+@@ -679,7 +1041,7 @@ namespace
  
  	bool g_padNavHold = false;  // controller buttons used to open / close are still held
  
@@ -2100,7 +2845,7 @@ index 376e2bd..902a415 100644
  
  	constexpr float kMusicDuck = 0.10f;  // music volume factor during dialogue
  
-@@ -747,6 +1104,147 @@ namespace
+@@ -747,6 +1109,149 @@ namespace
  	// SolNet live pages: "@news", "@story:<quest form ID hex>", "@here", "@ship", "@me"
  	std::vector<Web::Block> LivePage(const std::string& a_id)
  	{
@@ -2139,7 +2884,7 @@ index 376e2bd..902a415 100644
 +			g_captainTakeoffShip=ship;
 +			g_captainTakeoffEpoch=epoch;
 +			g_steps.push_back({std::chrono::steady_clock::now()+std::chrono::milliseconds(2500),kStepCaptainTakeoff});
-+			REX::INFO("captain 0.5.12: takeoff queued ship={:08X} epoch={}",ship,epoch);
++			REX::INFO("captain 0.5.13: takeoff queued ship={:08X} epoch={}",ship,epoch);
 +			return {Web::Paragraph("Takeoff request queued.")};
 +		}
 +		if (a_id == "@cc:undock-go") {
@@ -2155,7 +2900,7 @@ index 376e2bd..902a415 100644
 +			StopCaptainPatrol(CaptainPatrol::StopReason::OtherOrder, "Stopped for undocking");
 +			g_captainUndockShip = ship; g_captainUndockEpoch = epoch;
 +			g_steps.push_back({std::chrono::steady_clock::now() + std::chrono::milliseconds(2500), kStepCaptainUndock});
-+			REX::INFO("captain 0.5.12: instant undock queued ship={:08X} epoch={}", ship, epoch);
++			REX::INFO("captain 0.5.13: instant undock queued ship={:08X} epoch={}", ship, epoch);
 +			return {Web::Paragraph("Instant undock queued.")};
 +		}
 +		if (a_id == "@cc:patrol-go") {
@@ -2174,7 +2919,7 @@ index 376e2bd..902a415 100644
 +			g_captainPatrolEpoch = epoch; g_captainPatrolQueuedSave = save;
 +			g_captainPatrolDetail = "Queued";
 +			g_steps.push_back({std::chrono::steady_clock::now() + std::chrono::milliseconds(2500), kStepCaptainPatrol});
-+			REX::INFO("captain 0.5.12: PATROL queued ship={:08X} epoch={} save={}", ship, epoch, save);
++			REX::INFO("captain 0.5.13: PATROL queued ship={:08X} epoch={} save={}", ship, epoch, save);
 +			return {Web::Paragraph("Local patrol queued.")};
 +		}
 +		if (a_id.rfind("@cc:throttle-go:",0)==0) {
@@ -2193,7 +2938,7 @@ index 376e2bd..902a415 100644
 +			g_captainThrottleShip=ship; g_captainThrottleStar=star; g_captainThrottlePercent=percent;
 +			g_captainThrottleEpoch=epoch;
 +			g_steps.push_back({std::chrono::steady_clock::now()+std::chrono::milliseconds(2500),kStepCaptainThrottle});
-+			REX::INFO("captain 0.5.12: throttle queued ship={:08X} target={}pct",ship,percent);
++			REX::INFO("captain 0.5.13: throttle queued ship={:08X} target={}pct",ship,percent);
 +			return {Web::Paragraph("Throttle hold queued.")};
 +		}
 +		if (a_id == "@cc:ftl-list") return Stats::CaptainFtlList();
@@ -2202,6 +2947,8 @@ index 376e2bd..902a415 100644
 +			if (GameMenuOpen()) return {Web::Paragraph("Close the game menu and retry.")};
 +			return Stats::CaptainCruiseList(a_id == "@cc:system-map");
 +		}
++		if (a_id == "@cc:contacts") return Stats::CaptainContactList();
++		if (a_id.rfind("@cc:contact:",0)==0) return Stats::CaptainContactDetail(a_id);
 +		if (a_id == "@cc:power-read") {
 +			const auto command = Ui::PendingCaptainPowerCommand();
 +			if (GameMenuOpen()) {
@@ -2248,7 +2995,7 @@ index 376e2bd..902a415 100644
  		if (a_id == "@ssnn") return Stats::News({});
  		if (a_id.rfind("@ssnnlist:", 0) == 0) return Stats::News(a_id.substr(10));
  		if (a_id.rfind("@ssnn:", 0) == 0) return Stats::NewsStory(std::uint32_t(std::strtoul(a_id.c_str() + 6, nullptr, 16)));
-@@ -833,7 +1331,7 @@ namespace
+@@ -833,7 +1338,7 @@ namespace
  			const auto sel = Ui::SelectedQuest();
  			if (sel.formID) {
  				Quests::SetTracked(sel.formID, !sel.tracked);
@@ -2257,7 +3004,7 @@ index 376e2bd..902a415 100644
  			}
  			break;
  		}
-@@ -888,6 +1386,42 @@ namespace
+@@ -888,6 +1393,48 @@ namespace
  		if (!g_ready.load()) {
  			return;
  		}
@@ -2282,6 +3029,7 @@ index 376e2bd..902a415 100644
 +			g_captainPatrolSeenSave = patrolSave;
 +		}
 +		if (auto* ui = RE::UI::GetSingleton(); ui && ui->IsMenuOpen(RE::BSFixedString{"MainMenu"})) {
++			CaptainContacts::SetCurrentSystem(0,CaptainContacts::ContextVersion());
 +			ClearCaptainFlightOrders("main menu");
 +			g_steps.clear();
 +			g_acceptQuest = g_acceptWatch = 0;
@@ -2293,6 +3041,11 @@ index 376e2bd..902a415 100644
 +			}
 +			return;
 +		}
++		static auto nextContactContext=std::chrono::steady_clock::time_point{};
++		if (const auto now=std::chrono::steady_clock::now(); now>=nextContactContext) {
++			nextContactContext=now+std::chrono::seconds(1);
++			Stats::CaptainUpdateContactContext();
++		}
 +		Quests::TickCatalogue();
 +		ObserveCaptainPadCruise();
 +		ObserveCaptainTakeoff();
@@ -2300,11 +3053,12 @@ index 376e2bd..902a415 100644
  		// a game menu has the controls: keys and buttons are its own (edges are still consumed)
  		const bool menu = GameMenuOpen();
  		// open key (Settings app; default F7) toggles the phone; F8 also puts it away
-@@ -918,11 +1452,33 @@ namespace
+@@ -918,32 +1465,46 @@ namespace
  			g_padNavHold = false;
  		}
  
 -		// phone navigation: arrows, Enter, Backspace (unbound in the game by default)
+-		if (g_open && g_steps.empty()) {
 +		// Backspace short/long are mutually exclusive. A held key across a menu/phone close is cancelled.
 +		{
 +			static bool wasDown = false, eligible = false, longDone = false;
@@ -2327,16 +3081,21 @@ index 376e2bd..902a415 100644
 +			}
 +			wasDown = down;
 +		}
-+		// phone navigation: arrows and Enter
- 		if (g_open && g_steps.empty()) {
++		// Sample even while blocked, so holding a key through a menu/load/phone close
++		// cannot become a fresh order. Arrows repeat; Enter is always an edge only.
++		{
  			constexpr std::pair<int, Ui::Key> nav[] = {
  				{ 0x26, Ui::Key::kUp }, { 0x28, Ui::Key::kDown }, { 0x25, Ui::Key::kLeft },
 -				{ 0x27, Ui::Key::kRight }, { 0x0D, Ui::Key::kEnter }, { 0x08, Ui::Key::kBack },
 +				{ 0x27, Ui::Key::kRight }, { 0x0D, Ui::Key::kEnter },
  			};
++			const auto now = std::chrono::steady_clock::now();
++			const bool enabled = g_open && g_steps.empty() && !menu;
  			for (std::size_t i = 0; i < std::size(nav); ++i) {
- 				if (KeyEdge(nav[i].first, g_navDown[i]) && !menu) {
-@@ -930,20 +1486,7 @@ namespace
+-				if (KeyEdge(nav[i].first, g_navDown[i]) && !menu) {
++				const bool down = (GetAsyncKeyState(nav[i].first) & 0x8000) != 0;
++				if (g_navKeys[i].Poll(down, enabled, nav[i].second != Ui::Key::kEnter, now)) {
+ 					Ui::SetPadPrompts(false);
  					Navigate(nav[i].second);
  				}
  			}
@@ -2354,11 +3113,23 @@ index 376e2bd..902a415 100644
 -					Navigate(Ui::Key::kBackHold);
 -				}
 -			}
-+
++		}
++		if (g_open && g_steps.empty()) {
  			if (!g_padNavHold) {
  				constexpr std::pair<std::uint32_t, Ui::Key> padNav[] = {
  					{ Gamepad::kUp, Ui::Key::kUp }, { Gamepad::kDown, Ui::Key::kDown }, { Gamepad::kLeft, Ui::Key::kLeft },
-@@ -1027,7 +1570,96 @@ namespace
+@@ -976,10 +1537,6 @@ namespace
+ 					Navigate(Ui::Key::kBackHold);
+ 				}
+ 			}
+-		} else {
+-			for (auto& d : g_navDown) {
+-				d = false;
+-			}
+ 		}
+ 		const bool cycle = (GetAsyncKeyState(kCycleKey) & 0x8000) != 0;
+ 		if (cycle && !g_cycleDown && g_devKeys) {
+@@ -1027,7 +1584,96 @@ namespace
  		if (!g_steps.empty() && std::chrono::steady_clock::now() >= g_steps.front().at) {
  			const auto b = g_steps.front().binding;
  			g_steps.pop_front();
@@ -2371,12 +3142,12 @@ index 376e2bd..902a415 100644
 +				const auto error = (!ship || g_open || GameMenuOpen()) ? std::string("Phone or game menu is open; takeoff cancelled.") :
 +				                   !CaptainOrderCurrent(orderEpoch) ? std::string("Save changed; takeoff cancelled.") :
 +				                   Stats::CaptainExecuteTakeoff(ship,orderEpoch,CaptainOrderCurrent);
-+				if (!error.empty()) { REX::INFO("captain 0.5.12: takeoff refused: {}",error); Stats::HudNotify(error); }
++				if (!error.empty()) { REX::INFO("captain 0.5.13: takeoff refused: {}",error); Stats::HudNotify(error); }
 +				else if (CaptainOrderCurrent(orderEpoch)) {
 +					g_captainTakeoffLastDetail.clear();
 +					g_captainTakeoffWatch.Start(ship,orderEpoch,CaptainTakeoff::Clock::now());
 +					Stats::HudNotify("Takeoff requested. Checking ship state...");
-+				} else REX::INFO("captain 0.5.12: TAKEOFF observation not started; save changed during dispatch");
++				} else REX::INFO("captain 0.5.13: TAKEOFF observation not started; save changed during dispatch");
 +			} else if (b == kStepCaptainThrottle) {
 +				const auto ship=g_captainThrottleShip, star=g_captainThrottleStar;
 +				const auto percent=g_captainThrottlePercent;
@@ -2404,7 +3175,7 @@ index 376e2bd..902a415 100644
 +				const auto error=(!ship || g_open || GameMenuOpen()) ? std::string("Phone or game menu is open; undock cancelled.") :
 +				                 !CaptainOrderCurrent(orderEpoch) ? std::string("Save changed; undock cancelled.") :
 +				                 Stats::CaptainExecuteUndock(ship,orderEpoch,CaptainOrderCurrent);
-+				if (!error.empty()) { REX::INFO("captain 0.5.12: undock refused: {}",error); Stats::HudNotify(error); }
++				if (!error.empty()) { REX::INFO("captain 0.5.13: undock refused: {}",error); Stats::HudNotify(error); }
 +				else if (CaptainOrderCurrent(orderEpoch)) {
 +					g_captainUndockWatch.Start(ship,orderEpoch,CaptainUndock::Clock::now());
 +					Stats::HudNotify("Undock requested. Checking ship state...");
@@ -2456,7 +3227,7 @@ index 376e2bd..902a415 100644
  				OpenPhotoMode();
  			} else if (b == kStepAcceptMission) {
  				if (Quests::AcceptMission(g_acceptQuest)) {
-@@ -1051,11 +1683,15 @@ namespace
+@@ -1051,11 +1697,15 @@ namespace
  
  		// Quests app: refresh every 2 s while its page is open
  		static auto nextQuests = std::chrono::steady_clock::now();
@@ -2476,7 +3247,7 @@ index 376e2bd..902a415 100644
  		} else if (!Ui::WantsQuests()) {
  			nextQuests = std::chrono::steady_clock::now();
  		}
-@@ -1124,13 +1760,13 @@ namespace
+@@ -1124,13 +1774,13 @@ namespace
  			}
  			for (const auto& id : ids) {
  				auto [it, added] = nextWeb.try_emplace(id, now);
@@ -2488,11 +3259,11 @@ index 376e2bd..902a415 100644
  				                  id == "@forum" || id.rfind("@board:", 0) == 0 || id.rfind("@thread:", 0) == 0 || id.rfind("@mail", 0) == 0 ||
  				                  id.rfind("@search:", 0) == 0 || id == "@trending" || id == "@bounty" || id == "@homes";
 -				const bool once = id.rfind("@pay:", 0) == 0 || id.rfind("@accept:", 0) == 0 || id.rfind("@refresh:", 0) == 0 ||
-+				const bool once = (id.rfind("@cc:", 0) == 0 && id != "@cc:cruise-status" && id != "@cc:throttle-status" && id != "@cc:docking-status" && id != "@cc:patrol-status") || id.rfind("@pay:", 0) == 0 || id.rfind("@accept:", 0) == 0 || id.rfind("@refresh:", 0) == 0 ||
++				const bool once = (id.rfind("@cc:", 0) == 0 && id != "@cc:cruise-status" && id != "@cc:throttle-status" && id != "@cc:docking-status" && id != "@cc:patrol-status" && id != "@cc:contacts" && id.rfind("@cc:contact:",0)!=0) || id.rfind("@pay:", 0) == 0 || id.rfind("@accept:", 0) == 0 || id.rfind("@refresh:", 0) == 0 ||
  				                  id.rfind("@list:", 0) == 0 || id.rfind("@unlist:", 0) == 0 || id.rfind("@paybounty:", 0) == 0;
  				// pages that hand out pay tokens keep them for a while
  				const bool order = id.rfind("@buy:", 0) == 0 || id.rfind("@sellitem:", 0) == 0 || id == "@bounty" || id == "@sell" || id.rfind("@sell:", 0) == 0;
-@@ -1139,6 +1775,9 @@ namespace
+@@ -1139,6 +1789,9 @@ namespace
  				Ui::SetWeb(id, LivePage(id));
  			}
  		}
@@ -2502,7 +3273,7 @@ index 376e2bd..902a415 100644
  
  		// battery: drain once a second (the screen with the shown app, music); warnings at 20 % and 5 %
  		static auto nextBattery = std::chrono::steady_clock::now();
-@@ -1256,6 +1895,7 @@ namespace
+@@ -1256,6 +1909,7 @@ namespace
  			if (gameHours >= 0 && hours > gameHours && hours - gameHours < 0.05) Battery::Standby(hours - gameHours, Ui::GetSettings().battery);
  			gameHours = hours;
  			Stats::BankTick(silent);  // SolNet bank ledger
@@ -2510,7 +3281,7 @@ index 376e2bd..902a415 100644
  			Stats::FeedTick(silent);  // Crewline
  			Stats::MarketTick();      // second-hand market sales
  			if (g_acceptWatch) {
-@@ -1297,9 +1937,11 @@ namespace
+@@ -1297,9 +1951,12 @@ namespace
  		if (!a_msg) {
  			return;
  		}
@@ -2520,10 +3291,11 @@ index 376e2bd..902a415 100644
  		if (a_msg->type == SFSE::MessagingInterface::kPostDataLoad) {
  			if (const auto* tasks = SFSE::GetTaskInterface()) {
 +				InstallCaptainLoadObservers();
++				CaptainContacts::Install();
  				Tuner::Load();
  				DetectGameLanguage();
  				LoadSettings();
-@@ -1317,7 +1959,7 @@ namespace
+@@ -1317,7 +1974,7 @@ namespace
  
  SFSE_PLUGIN_LOAD(const SFSE::LoadInterface* a_sfse)
  {
@@ -2532,7 +3304,7 @@ index 376e2bd..902a415 100644
  	REX::INFO("PhoneTest loaded; PerformAction ptr at Starfield.exe+0x{:X}", kPerformActionPtr.offset());
  	Ui::Init([](const char* a_msg) { REX::INFO("{}", a_msg); });
  	Ledger::SetLog([](const char* a_msg) { REX::INFO("{}", a_msg); });
-@@ -1331,6 +1973,7 @@ SFSE_PLUGIN_LOAD(const SFSE::LoadInterface* a_sfse)
+@@ -1331,6 +1988,7 @@ SFSE_PLUGIN_LOAD(const SFSE::LoadInterface* a_sfse)
  	Camera::Install([](const char* a_msg) { REX::INFO("{}", a_msg); });
  	Tuner::Install();
  	Stats::InstallPhotoModeHook();
@@ -2541,7 +3313,7 @@ index 376e2bd..902a415 100644
  		REX::ERROR("could not register for SFSE messages");
  	}
 diff --git a/plugin/src/quests.cpp b/plugin/src/quests.cpp
-index 529cbcf..d36425d 100644
+index 529cbcf..1a173e2 100644
 --- a/plugin/src/quests.cpp
 +++ b/plugin/src/quests.cpp
 @@ -12,17 +12,108 @@
@@ -2607,7 +3379,7 @@ index 529cbcf..d36425d 100644
 +			       REL::ID(47496).address() == base + 0x5E3E30 &&
 +			       REL::ID(67657).address() == base + 0xCA6EA0 &&
 +			       REL::ID(36345).address() == base + 0x2D31D0;
-+			if (!match) REX::ERROR("captain 0.5.12: quest runtime layout unavailable; quest reads disabled");
++			if (!match) REX::ERROR("captain 0.5.13: quest runtime layout unavailable; quest reads disabled");
 +			return match;
 +		}();
 +		return supported;
@@ -2799,11 +3571,11 @@ index 529cbcf..d36425d 100644
 +					catch (...) { CaptainQuestIndex::Catalogue failed; failed.rejected = 1; return failed; }
 +				});
 +				g_catalogueState = CatalogueState::kReadingFiles;
-+				REX::INFO("captain 0.5.12: building disk-only quest catalogue; no runtime form-table scan");
++				REX::INFO("captain 0.5.13: building disk-only quest catalogue; no runtime form-table scan");
 +			} catch (...) {
 +				g_catalogueProblem = "Could not start quest indexing. Check PhoneTest.log.";
 +				g_catalogueState = CatalogueState::kReady;
-+				REX::ERROR("captain 0.5.12: could not start quest catalogue worker");
++				REX::ERROR("captain 0.5.13: could not start quest catalogue worker");
 +			}
 +			return;
 +		}
@@ -2812,11 +3584,11 @@ index 529cbcf..d36425d 100644
 +			try {
 +				auto catalogue = g_catalogueFuture.get();
 +				g_questEditorIDs.assign(catalogue.names.begin(), catalogue.names.end());
-+				REX::INFO("captain 0.5.12: quest disk catalogue: {} editor IDs from {} plugin files; {} unreadable/rejected files", g_questEditorIDs.size(), catalogue.files, catalogue.rejected);
++				REX::INFO("captain 0.5.13: quest disk catalogue: {} editor IDs from {} plugin files; {} unreadable/rejected files", g_questEditorIDs.size(), catalogue.files, catalogue.rejected);
 +			} catch (...) {
 +				g_catalogueProblem = "Could not read quest files. Check PhoneTest.log.";
 +				g_catalogueState = CatalogueState::kReady;
-+				REX::ERROR("captain 0.5.12: quest catalogue worker result failed");
++				REX::ERROR("captain 0.5.13: quest catalogue worker result failed");
 +				return;
 +			}
 +			g_catalogueState = CatalogueState::kResolving;
@@ -2830,7 +3602,7 @@ index 529cbcf..d36425d 100644
 +		if (g_resolveCursor == g_questEditorIDs.size()) {
 +			if (g_questIDs.empty()) g_catalogueProblem = "Quest data is unavailable. Check PhoneTest.log.";
 +			g_catalogueState = CatalogueState::kReady;
-+			REX::INFO("captain 0.5.12: quests ready: {} loaded quest IDs resolved through engine lookup; raw form scan remains removed", g_questIDs.size());
++			REX::INFO("captain 0.5.13: quests ready: {} loaded quest IDs resolved through engine lookup; raw form scan remains removed", g_questIDs.size());
 +		}
 +	}
 +
@@ -3069,38 +3841,59 @@ index f325082..b64b47f 100644
  
  	// Track / untrack a quest exactly like Papyrus Quest.SetActive (shows it in the HUD and on the compass).
 diff --git a/plugin/src/screen.cpp b/plugin/src/screen.cpp
-index 4084960..dfa470e 100644
+index 4084960..7a716fd 100644
 --- a/plugin/src/screen.cpp
 +++ b/plugin/src/screen.cpp
-@@ -401,8 +401,11 @@ namespace
+@@ -8,6 +8,7 @@
+ 
+ #include "screen.h"
+ #include "ui.h"
++#include "captain_ui_navigation.h"
+ 
+ #define WIN32_LEAN_AND_MEAN
+ #define NOMINMAX
+@@ -401,15 +402,20 @@ namespace
  			std::unique_lock lk(g_lock, std::try_to_lock);
  			const auto now = std::chrono::steady_clock::now();
  			int        camW = 0, camH = 0;
 -			// transitions: 40 fps; viewfinder: 25 fps; otherwise 15 fps
 -			const auto interval = std::chrono::milliseconds(Ui::Animating() ? 25 : Ui::CameraTarget(camW, camH) ? 40 : 66);
-+			// Target 60 Hz while moving or showing a new input; otherwise keep the lower camera/idle budget.
-+			// Actual updates remain bounded by the game's direct-queue submissions and completed GPU fences.
-+			// A 16 ms floor leaves a little timing margin at a 60 Hz frame cadence.
-+			const auto interval = std::chrono::microseconds((Ui::Animating() || Ui::NeedsRender()) ? 16000 :
-+				Ui::CameraTarget(camW, camH) ? 40000 : 66000);
++			// A new input can use the next real submission without waiting for the
++			// animation cadence; every write is still rate- and fence-bounded.
++			const auto interval = CaptainUi::WriteInterval(Ui::NeedsRender(), Ui::Animating(), Ui::CameraTarget(camW, camH));
  			if (lk.owns_lock() && g_target && now - last >= interval && InitWriter(g_target)) {
  				const int s = g_w.slot;
  				if (g_w.fence->GetCompletedValue() >= g_w.fenceValue[s]) {
+-					last = now;
+-					if (!Ui::Render(g_w.mapped[s], g_w.footprint.Footprint.RowPitch, g_width, g_height)) {
+-						FillPattern(g_w.mapped[s], frame);  // no font: test pattern
++					const auto rendered = Ui::TryRender(g_w.mapped[s], g_w.footprint.Footprint.RowPitch, g_width, g_height);
++					if (rendered == Ui::RenderResult::kBusy) {
++						lk.unlock();
++						g_execute(a_this, a_count, a_lists);
++						return;  // leave the previous screen intact; retry on a later submission
+ 					}
++					last = now;
++					if (rendered == Ui::RenderResult::kNoFont) FillPattern(g_w.mapped[s], frame);
+ 					++frame;
+ 
+ 					g_w.alloc[s]->Reset();
 diff --git a/plugin/src/stats.cpp b/plugin/src/stats.cpp
-index 13caedd..b6558f0 100644
+index 13caedd..0d042ed 100644
 --- a/plugin/src/stats.cpp
 +++ b/plugin/src/stats.cpp
-@@ -17,6 +17,9 @@
+@@ -17,6 +17,10 @@
  #include "pch.h"
  #include "lang.h"
  #include "stats.h"
 +#include "captain_orbits.h"
++#include "captain_contacts.h"
 +#include "captain_undock.h"
 +#include "captain_patrol_native.h"
  #include "ledger.h"
  #include "feed.h"
  #include "ssnn.h"
-@@ -25,6 +28,8 @@
+@@ -25,13 +29,33 @@
  #include "ui.h"
  
  #include <algorithm>
@@ -3108,8 +3901,9 @@ index 13caedd..b6558f0 100644
 +#include <atomic>
  #include <cmath>
  #include <chrono>
++#include <charconv>
  #include <cstdio>
-@@ -32,6 +37,23 @@
+ #include <cstdlib>
  #include <filesystem>
  #include <fstream>
  #include <map>
@@ -3133,7 +3927,7 @@ index 13caedd..b6558f0 100644
  
  namespace
  {
-@@ -753,6 +775,1018 @@ namespace Stats
+@@ -753,6 +777,1107 @@ namespace Stats
  		return out;
  	}
  
@@ -3257,6 +4051,94 @@ index 13caedd..b6558f0 100644
 +		if(ship) return CaptainStar(ship);
 +		return CaptainStarOf(CaptainCurrentBody(nullptr,0));
 +	}
++	void CaptainUpdateContactContext()
++	{
++		const auto version=CaptainContacts::ContextVersion();
++		std::uint32_t star=0;
++		if (CaptainContacts::Available() && CaptainRuntime()) {
++			auto* player=Player();
++			void* cell=nullptr;
++			std::uint8_t transition=0, moving=0;
++			if (player && CaptainReadAt(player,0xB0,cell) && cell &&
++			    CaptainReadAt(reinterpret_cast<const void*>(CaptainBase()),0x5E60AFA,transition) &&
++			    CaptainReadAt(player,0xA9D,moving) && !transition && !moving) {
++				star=CaptainObservedStar(CaptainAboard());
++				if (!CaptainValidStar(star)) star=0;
++			}
++		}
++		CaptainContacts::SetCurrentSystem(star,version);
++	}
++	static std::string CaptainContactAge(const CaptainContacts::Snapshot& snapshot)
++	{
++		if (!CaptainContacts::Available()) return "Starmap contact observation unavailable on this runtime.";
++		if (CaptainContacts::RefreshPaused()) return "Contact refresh paused. Fully close and reopen the vanilla starmap.";
++		if (!snapshot.system) return "Current system unavailable.";
++		if (!snapshot.observed) return "Open the vanilla system map once to refresh contacts.";
++		const auto now=std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
++		const auto seconds=std::max<std::int64_t>(0,(now-snapshot.observedMilliseconds)/1000);
++		if (seconds<60) return "Last observed in starmap less than a minute ago.";
++		return "Last observed in starmap "+std::to_string(seconds/60)+" min ago.";
++	}
++	static Web::Block CaptainContactLink()
++	{
++		CaptainUpdateContactContext();
++		const auto snapshot=CaptainContacts::Read();
++		const auto title=snapshot.observed ? "Sensor contacts ("+std::to_string(snapshot.contacts.size())+")" : std::string("Sensor contacts");
++		return Web::Link(title,"@cc:contacts",CaptainContactAge(snapshot));
++	}
++	std::vector<Web::Block> CaptainContactList()
++	{
++		CaptainUpdateContactContext();
++		const auto snapshot=CaptainContacts::Read();
++		std::vector<Web::Block> out{Web::Heading("Sensor contacts"),Web::Pair("Current system",CaptainFormName(snapshot.system)),
++			Web::Note(CaptainContactAge(snapshot))};
++		if (!snapshot.observed) {
++			out.push_back(Web::Paragraph("Show this system in the vanilla starmap, then return to the tablet. Only markers the starmap displays are recorded."));
++		} else if (snapshot.contacts.empty()) {
++			out.push_back(Web::Paragraph("No visible contacts were reported in the last observed system view. Pan the vanilla map or change its filter, then return here to refresh."));
++		} else {
++			for (const auto& contact:snapshot.contacts) {
++				char id[16]; std::snprintf(id,sizeof(id),"%08X",contact.id);
++				const auto target="@cc:contact:"+std::to_string(snapshot.revision)+":"+id+":"+std::to_string(contact.bodyType);
++				out.push_back(Web::Link(contact.label,target,contact.identified?"Starmap marker | View details":"Name not revealed in starmap | View details"));
++			}
++		}
++		if (snapshot.truncated) out.push_back(Web::Note("Showing up to 128 visible contacts. Use the starmap for the complete view."));
++		out.push_back(Web::Note("Contacts may move or disappear. Open the starmap to refresh or select a destination."));
++		out.push_back(Web::Link("Back to system map","@cc:system-map"));
++		return out;
++	}
++	std::vector<Web::Block> CaptainContactDetail(const std::string& id)
++	{
++		CaptainUpdateContactContext();
++		std::uint64_t revision=0;
++		std::uint32_t form=0,type=0;
++		constexpr std::string_view prefix="@cc:contact:";
++		std::string_view input=id;
++		const auto take=[&](auto& value,int base,bool final) {
++			const auto end=final?input.size():input.find(':');
++			if (end==std::string_view::npos || !end) return false;
++			const auto result=std::from_chars(input.data(),input.data()+end,value,base);
++			if (result.ec!=std::errc{} || result.ptr!=input.data()+end) return false;
++			input.remove_prefix(end+(final?0:1));
++			return true;
++		};
++		bool valid=input.starts_with(prefix);
++		if (valid) { input.remove_prefix(prefix.size()); valid=take(revision,10,false) && take(form,16,false) && take(type,10,true); }
++		const auto snapshot=CaptainContacts::Read();
++		const auto contact=std::find_if(snapshot.contacts.begin(),snapshot.contacts.end(),[&](const auto& c) {
++			return valid && snapshot.observed && snapshot.revision==revision && c.id==form && c.bodyType==type;
++		});
++		if (contact==snapshot.contacts.end()) return {Web::Paragraph("This contact snapshot changed or belongs to another save/system. Return to the contact list."),Web::Link("Back to contacts","@cc:contacts")};
++		std::vector<Web::Block> out{Web::Heading(contact->label),Web::Pair("System",CaptainFormName(snapshot.system)),
++			Web::Pair("Identification",contact->identified?"Name shown by the starmap":"Unidentified in the last observed view"),
++			Web::Note(CaptainContactAge(snapshot))};
++		if (!contact->quest.empty()) out.push_back(Web::Pair("Quest",contact->quest));
++		out.push_back(Web::Paragraph("Select this marker in the vanilla starmap to plot a route or use its available Cruise action. Tablet cruise currently accepts planets and moons."));
++		out.push_back(Web::Link("Back to contacts","@cc:contacts"));
++		out.push_back(Web::Link("System map","@cc:system-map"));
++		return out;
++	}
 +	// The native SpaceshipReference.GetPartPower (RVA 1F20D50 / 1F2F9C0) acquires this
 +	// two-pointer record, then reads +64 from its power component. Mirror the native release.
 +	struct CaptainRecord
@@ -3361,10 +4243,10 @@ index 13caedd..b6558f0 100644
 +			const auto* command = CaptainNamedForm("FTL_SeamlessCmd", 0x0A);
 +			float v = -1.0f, c = -1.0f;
 +			if (!CaptainReadAt(version, 0x48, v) || !CaptainReadAt(command, 0x48, c) || v != 11.0f || !std::isfinite(c)) {
-+				if (diagnostics) REX::INFO("captain 0.5.12: FTL guard version={} cmd={}", v, c);
++				if (diagnostics) REX::INFO("captain 0.5.13: FTL guard version={} cmd={}", v, c);
 +				return "Cruise blocked: FTL idle state unavailable.";
 +			}
-+			if (diagnostics) REX::INFO("captain 0.5.12: FTL guard version={} cmd={}", v, c);
++			if (diagnostics) REX::INFO("captain 0.5.13: FTL guard version={} cmd={}", v, c);
 +			if (c != 0.0f && c != 13.0f && c != 19.0f) return "Cruise blocked: FTL bridge command = " + std::to_string(c);
 +		}
 +		return {};
@@ -3383,14 +4265,14 @@ index 13caedd..b6558f0 100644
 +		float initiated = -99.0f, calculating = -99.0f;
 +		const bool initOk = CaptainNativeGravValue(ship, init, initiated);
 +		const bool calcOk = CaptainNativeGravValue(ship, calc, calculating);
-+		if (diagnostics) REX::INFO("captain 0.5.12: grav state ship={:08X} initiated={} calculation={} valid={}/{}", FormID(ship), initiated, calculating, initOk, calcOk);
++		if (diagnostics) REX::INFO("captain 0.5.13: grav state ship={:08X} initiated={} calculation={} valid={}/{}", FormID(ship), initiated, calculating, initOk, calcOk);
 +		if (!initOk || !calcOk) return "Cruise blocked: native grav value read unavailable.";
 +		if (initiated != 0.0f && initiated != -1.0f) return "Cruise blocked: grav initiated value = " + std::to_string(initiated);
 +		if (calculating != 0.0f && calculating != -1.0f) return "Cruise blocked: grav calculation value = " + std::to_string(calculating);
 +		const auto guard = CaptainTransitionAndFTLGuard(diagnostics);
 +		if (!guard.empty()) return guard;
 +		if (diagnostics && (initiated == -1.0f || calculating == -1.0f)) {
-+			REX::INFO("captain 0.5.12: experimental negative idle accepted after independent native/transition/FTL checks");
++			REX::INFO("captain 0.5.13: experimental negative idle accepted after independent native/transition/FTL checks");
 +		}
 +		return {};
 +	}
@@ -3431,9 +4313,9 @@ index 13caedd..b6558f0 100644
 +		if (command.empty()) return "Takeoff: ship identity unavailable.";
 +		// Documented ship native through console CF; the user verified this route
 +		// aboard the landed home ship. CF does not return an acceptance/result value.
-+		REX::INFO("captain 0.5.12: TAKEOFF dispatch {}", command);
++		REX::INFO("captain 0.5.13: TAKEOFF dispatch {}", command);
 +		Console(command);
-+		REX::INFO("captain 0.5.12: TAKEOFF dispatched once; awaiting observed space state");
++		REX::INFO("captain 0.5.13: TAKEOFF dispatched once; awaiting observed space state");
 +		return {};
 +	}
 +	CaptainTakeoff::Observation CaptainObserveTakeoff(std::uint32_t expectedShip, std::string& detail)
@@ -3604,7 +4486,7 @@ index 13caedd..b6558f0 100644
 +		if (!stillCurrent || !stillCurrent(epoch)) return "Undock: save changed; order cancelled.";
 +		const auto command = CaptainUndock::Command(ship);
 +		if (command.empty()) return "Undock: ship identity unavailable.";
-+		REX::INFO("captain 0.5.12: UNDOCK dispatch once {}", command);
++		REX::INFO("captain 0.5.13: UNDOCK dispatch once {}", command);
 +		Console(command);
 +		return {};
 +	}
@@ -3701,7 +4583,7 @@ index 13caedd..b6558f0 100644
 +			std::lock_guard lock(captainPatrolMutex);
 +			const bool hadMarkers = captainPatrolMarkers.anchor || captainPatrolMarkers.waypoint;
 +			const auto detail = CaptainEndPatrolLocked(true);
-+			if (hadMarkers) REX::INFO("captain 0.5.12: PATROL cancelled before serialization; {}", detail.empty() ? "owned markers removed" : detail);
++			if (hadMarkers) REX::INFO("captain 0.5.13: PATROL cancelled before serialization; {}", detail.empty() ? "owned markers removed" : detail);
 +		} catch (...) {
 +			// Optional patrol bookkeeping must never suppress the player's save.
 +			captainPatrolSaveHookReady.store(false, std::memory_order_release);
@@ -3718,7 +4600,7 @@ index 13caedd..b6558f0 100644
 +		constexpr std::array<std::uint8_t, 5> original{0xE8, 0xCE, 0x01, 0x00, 0x00};
 +		if (!CaptainRuntime() || REL::ID(98623).address() != base + 0x183C830 ||
 +		    !CaptainRead(reinterpret_cast<const void*>(base + 0x183C65D), bytes) || bytes != original) {
-+			REX::WARN("captain 0.5.12: patrol unavailable; pre-save call is unsupported or already modified");
++			REX::WARN("captain 0.5.13: patrol unavailable; pre-save call is unsupported or already modified");
 +			return;
 +		}
 +		captainOriginalSave = reinterpret_cast<CaptainSaveFn>(base + 0x183C830);
@@ -3728,7 +4610,7 @@ index 13caedd..b6558f0 100644
 +			CaptainRead(reinterpret_cast<const void*>(base + 0x183C65D), captainPatrolSaveHookBytes) &&
 +			captainPatrolSaveHookBytes[0] == 0xE8 && captainPatrolSaveHookBytes != original;
 +		captainPatrolSaveHookReady.store(installed, std::memory_order_release);
-+		REX::INFO("captain 0.5.12: patrol pre-save cleanup hook ready={}", installed);
++		REX::INFO("captain 0.5.13: patrol pre-save cleanup hook ready={}", installed);
 +	}
 +	std::string CaptainCheckPatrol(std::uint32_t& shipId, std::uint32_t& star)
 +	{
@@ -3888,7 +4770,7 @@ index 13caedd..b6558f0 100644
 +				}
 +			}
 +		}
-+		REX::INFO("captain 0.5.12: power request expectedShip={:08X} component={} before={} delta={} result={}", expectedShip, name, before, delta, message);
++		REX::INFO("captain 0.5.13: power request expectedShip={:08X} component={} before={} delta={} result={}", expectedShip, name, before, delta, message);
 +		auto out = CaptainPowerStatus();
 +		out.push_back(Web::Note(message));
 +		return out;
@@ -3932,7 +4814,7 @@ index 13caedd..b6558f0 100644
 +		auto* ship = CaptainAboard();
 +		const auto idleError = CaptainIdleError(ship);
 +		if (!idleError.empty()) {
-+			REX::INFO("captain 0.5.12: cruise gate ship={:08X} body={:08X} reason={}", ship ? FormID(ship) : 0u, body, idleError);
++			REX::INFO("captain 0.5.13: cruise gate ship={:08X} body={:08X} reason={}", ship ? FormID(ship) : 0u, body, idleError);
 +			return idleError;
 +		}
 +		shipId = FormID(ship); origin = CaptainStar(ship);
@@ -3976,23 +4858,23 @@ index 13caedd..b6558f0 100644
 +	}
 +	std::vector<Web::Block> CaptainCruiseList(bool systemMap)
 +	{
-+		REX::INFO("captain 0.5.12: indexed local discovery begin map={}", systemMap);
++		REX::INFO("captain 0.5.13: indexed local discovery begin map={}", systemMap);
 +		auto* ship = CaptainAboard();
-+		REX::INFO("captain 0.5.12: aboard={}", ship != nullptr);
++		REX::INFO("captain 0.5.13: aboard={}", ship != nullptr);
 +		if (!ship) return {Web::Paragraph("Board your home ship in space."), Web::Link("Back to cruise", "cruise")};
 +		std::uint32_t currentBody=0;
 +		using BodyFn = std::uint32_t* (*)(std::uint32_t*, void*);
-+		REX::INFO("captain 0.5.12: resolving ship body");
++		REX::INFO("captain 0.5.13: resolving ship body");
 +		reinterpret_cast<BodyFn>(REL::ID(1015263).address())(&currentBody,ship);
-+		REX::INFO("captain 0.5.12: ship body={:08X}",currentBody);
++		REX::INFO("captain 0.5.13: ship body={:08X}",currentBody);
 +		const auto star = CaptainStarOf(currentBody);
-+		REX::INFO("captain 0.5.12: ship star={:08X}", star);
++		REX::INFO("captain 0.5.13: ship star={:08X}", star);
 +		if (!star || !CaptainValidStar(star)) return {Web::Paragraph("Current system unavailable."), Web::Link("Back to cruise", "cruise")};
 +		// Avoid scanning the live TESForm hash table, or resolving every planet through
 +		// native galaxy functions while a system transition may still be settling.
 +		const auto& index = CaptainBodyIndex();
 +		const auto& stars = CaptainStarIndex();
-+		REX::INFO("captain 0.5.12: master index bodies={} stars={}", index.size(), stars.size());
++		REX::INFO("captain 0.5.13: master index bodies={} stars={}", index.size(), stars.size());
 +		const auto it = stars.find(star);
 +		std::uint32_t numeric = 0;
 +		if (star == 0x5E5CBu) numeric = 0; // Sol: observed numeric system ID
@@ -4008,7 +4890,7 @@ index 13caedd..b6558f0 100644
 +			bodies.emplace_back(CaptainFormName(id),id);
 +		}
 +		std::sort(bodies.begin(), bodies.end());
-+		REX::INFO("captain 0.5.12: indexed list star={:08X} numeric={:08X} matched={}", star, numeric, bodies.size());
++		REX::INFO("captain 0.5.13: indexed list star={:08X} numeric={:08X} matched={}", star, numeric, bodies.size());
 +		std::vector<Web::Block> out{Web::Pair("Current system", CaptainFormName(star)), Web::Heading("Planets and moons")};
 +		const CaptainOrbits::Index* orbits = systemMap ? &index : nullptr;
 +		if (systemMap) {
@@ -4018,7 +4900,7 @@ index 13caedd..b6558f0 100644
 +				char hex[16]; std::snprintf(hex,sizeof(hex),"%08X",currentBody);
 +				out.push_back(Web::Pair("Current body target",std::string("@cc:cruise-go:")+hex));
 +			}
-+			REX::INFO("captain 0.5.12: current body candidate={:08X}",currentBody);
++			REX::INFO("captain 0.5.13: current body candidate={:08X}",currentBody);
 +		}
 +		for (const auto& [name, id] : bodies) {
 +			char hex[16]; std::snprintf(hex,sizeof(hex),"%08X",id);
@@ -4044,6 +4926,7 @@ index 13caedd..b6558f0 100644
 +			out.push_back(std::move(link));
 +		}
 +		if (bodies.empty()) out.push_back(Web::Paragraph("No matching bodies resolved."));
++		if (systemMap) out.push_back(CaptainContactLink());
 +		out.push_back(Web::Note("Select a destination to engage cruise and set its course. Phone closes automatically."));
 +		out.push_back(Web::Link("Back to cruise", "cruise"));
 +		return out;
@@ -4118,7 +5001,7 @@ index 13caedd..b6558f0 100644
 +		if (!status || status() != 3 || !GetModuleHandleW(L"FTLSeamless.dll")) return "FTL and RemoteGravJump automatic mode must be active.";
 +		const auto idleError = CaptainIdleError(ship);
 +		if (!idleError.empty()) {
-+			REX::INFO("captain 0.5.12: jump gate ship={:08X} reason={}", shipId, idleError);
++			REX::INFO("captain 0.5.13: jump gate ship={:08X} reason={}", shipId, idleError);
 +			return idleError;
 +		}
 +		if (reinterpret_cast<bool (*)()>(REL::ID(1016812).address())()) return "Disengage cruise first.";
@@ -4153,7 +5036,7 @@ index 13caedd..b6558f0 100644
  
  	void Console(const std::string& a_line)
 diff --git a/plugin/src/stats.h b/plugin/src/stats.h
-index 419b596..f406902 100644
+index 419b596..d0431b4 100644
 --- a/plugin/src/stats.h
 +++ b/plugin/src/stats.h
 @@ -5,6 +5,9 @@
@@ -4166,7 +5049,7 @@ index 419b596..f406902 100644
  
  #include <map>
  
-@@ -18,6 +21,60 @@ namespace Stats
+@@ -18,6 +21,63 @@ namespace Stats
  	std::vector<Ui::InfoRow> Character();
  	std::vector<Ui::InfoRow> Ship();
  	std::vector<Ui::InfoRow> Location();
@@ -4222,24 +5105,28 @@ index 419b596..f406902 100644
 +	std::string CaptainCheckJump(std::uint32_t dest, std::uint32_t& shipId, std::uint32_t& origin);
 +	std::string CaptainExecuteJump(std::uint32_t dest, std::uint32_t expectedShip, std::uint32_t expectedOrigin);
 +	std::vector<Web::Block> CaptainCruiseList(bool systemMap = false);
++	void CaptainUpdateContactContext();  // game task, once a second; no scan or menu opening
++	std::vector<Web::Block> CaptainContactList();
++	std::vector<Web::Block> CaptainContactDetail(const std::string& id);
 +	std::vector<Web::Block> CaptainFtlList();
 +	void CaptainObserveVisit();
  
  	// player level (0 if the player is not ready); used for the level-up message
  	int PlayerLevel();
 diff --git a/plugin/src/ui.cpp b/plugin/src/ui.cpp
-index f845d6b..e7a93ea 100644
+index f845d6b..b5073b1 100644
 --- a/plugin/src/ui.cpp
 +++ b/plugin/src/ui.cpp
-@@ -13,6 +13,7 @@
+@@ -13,6 +13,8 @@
  #include "gallery.h"
  #include "music.h"
  #include "web.h"
 +#include "captain_families.h"
++#include "captain_ui_navigation.h"
  
  #define STB_TRUETYPE_IMPLEMENTATION
  #if __has_include(<stb_truetype.h>)
-@@ -23,6 +24,7 @@
+@@ -23,6 +25,7 @@
  
  #include <algorithm>
  #include <atomic>
@@ -4247,7 +5134,7 @@ index f845d6b..e7a93ea 100644
  #include <chrono>
  #include <cmath>
  #include <condition_variable>
-@@ -42,6 +44,7 @@
+@@ -42,6 +45,7 @@
  #include <string>
  #include <string_view>
  #include <thread>
@@ -4255,7 +5142,7 @@ index f845d6b..e7a93ea 100644
  #include <vector>
  
  namespace
-@@ -130,6 +133,58 @@ namespace
+@@ -130,6 +134,58 @@ namespace
  		return g_icons.ok && stbtt_FindGlyphIndex(&g_icons.info, a_cp) != 0;
  	}
  
@@ -4314,7 +5201,7 @@ index f845d6b..e7a93ea 100644
  	// UTF-8 -> code points
  	std::vector<int> Decode(const char* a_utf8)
  	{
-@@ -296,23 +351,18 @@ namespace
+@@ -296,23 +352,18 @@ namespace
  		const int  baseline = a_y + int(std::round(ascent * stbtt_ScaleForPixelHeight(&g_cjk.info, a_px)));
  		const auto cps = Decode(a_utf8);
  		float      x = float(a_x);
@@ -4344,7 +5231,7 @@ index f845d6b..e7a93ea 100644
  			}
  			x += adv * scale;
  			if (i + 1 < cps.size()) {
-@@ -332,19 +382,14 @@ namespace
+@@ -332,19 +383,14 @@ namespace
  		if (!g_icons.ok || !glyph) {
  			return;
  		}
@@ -4370,7 +5257,7 @@ index f845d6b..e7a93ea 100644
  	}
  
  	std::vector<std::string> Wrap(const std::string& a_utf8, float a_px, int a_maxW)
-@@ -409,6 +454,7 @@ namespace
+@@ -409,6 +455,7 @@ namespace
  		{ "星网", "网", 0xE909, 0.30f },    // World: radio and data
  		{ "设置", "设", 0xE713, 0.05f },    // Settings
  		{ "充电", "电", 0xE945, 0.05f },    // LightningBolt
@@ -4378,7 +5265,7 @@ index f845d6b..e7a93ea 100644
  	};
  	// a new app without a drain fails to build
  	constexpr bool EveryAppDrains()
-@@ -434,6 +480,7 @@ namespace
+@@ -434,6 +481,7 @@ namespace
  		kAppWeb,
  		kAppSettings,
  		kAppCharge,
@@ -4386,7 +5273,7 @@ index f845d6b..e7a93ea 100644
  	};
  
  	struct State
-@@ -520,7 +567,8 @@ namespace
+@@ -520,7 +568,8 @@ namespace
  		case kAppCamera: return kCameraPage;
  		case kAppGallery: return kGalleryPage;
  		case kAppMusic: return kMusicListPage;
@@ -4396,7 +5283,7 @@ index f845d6b..e7a93ea 100644
  		case kAppSettings: return kSettingsPage;
  		case kAppCharge: return kChargePage;
  		default: return kPlaceholderPage;
-@@ -561,10 +609,13 @@ namespace
+@@ -561,10 +610,13 @@ namespace
  	State      g_state;     // latest values (guarded)
  	State      g_drawn;     // values the canvas was drawn with
  	int        g_drawnMinute = -1;
@@ -4411,11 +5298,13 @@ index f845d6b..e7a93ea 100644
  	int                         g_questFirst = 0;  // first quest shown on the Quests page (render side)
  	// info pages (g_lock)
  	Ui::Info                 g_infoPage = Ui::Info::kNone;  // page g_infoRows belongs to
-@@ -688,8 +739,12 @@ namespace
+@@ -688,8 +740,14 @@ namespace
  		std::string title;      // live pages: the label of the link that opened them
  		int         sel = -1;   // selected link (index in g_webLinks), -1 none
  		int         scroll = 0; // content pixels scrolled
 +		std::string powerFocus;  // restore selected component after a refreshed snapshot
++		std::string commandFocus;  // keep the same command when live status changes the layout
++		int commandScrollDirection = 0;  // reading text beyond the first/last tile; no command is selected
 +		std::vector<std::vector<int>> captainFamilies; // selection groups, rebuilt from live map
 +		bool captainInitialFocus = true;  // first actionable row once per newly opened Captain page
  	};
@@ -4424,15 +5313,23 @@ index f845d6b..e7a93ea 100644
  	std::vector<WebLoc>                            g_webBack;      // history
  	int                                            g_webBookmark = 0;
  	int                                            g_signal = -1;  // bars 0..4; -1 = not known yet (shown as full)
-@@ -705,6 +760,7 @@ namespace
+@@ -705,10 +763,15 @@ namespace
  		bool        slider = false;  // a number picker (Web::Kind::kSlider): Left / Right change it
  		int         lo = 0, hi = 0;  // its range
  		int         value = 0;       // the number it shows
 +		bool        powerRow = false, canDecrease = false, canIncrease = false;
++		int         x = 0, w = 0;  // Captain command tiles; ordinary web rows keep their existing layout
++		bool        tile = false;
  	};
  	std::vector<WebLinkPos> g_webLinks;
  	int                     g_webContentH = 0, g_webViewH = 1;
-@@ -890,7 +946,7 @@ namespace
+ 	std::string             g_webDrawnKey;  // page g_webLinks belongs to
++	std::uint64_t           g_captainContentRevision = 1;
++	std::uint32_t           g_textureWidth = 756, g_textureHeight = 1332;
+ 	// start page: favourites (favorites.tsv next to the web folder) and the pages opened this session
+ 	struct WebFav
+ 	{
+@@ -890,7 +953,7 @@ namespace
  	};
  	SelAnim         g_sel;
  	bool            g_selMoving = false;  // set by the last draw: the box is still moving
@@ -4441,7 +5338,7 @@ index f845d6b..e7a93ea 100644
  
  	FRect ToF(const IRect& r) { return { float(r.x), float(r.y), float(r.w), float(r.h) }; }
  
-@@ -953,7 +1009,7 @@ namespace
+@@ -953,7 +1016,7 @@ namespace
  	};
  	ScrollAnim      g_scroll;
  	Canvas          g_scrollFrom;
@@ -4450,7 +5347,7 @@ index f845d6b..e7a93ea 100644
  
  	void ListArea(int a_top, int a_bottom)
  	{
-@@ -1712,7 +1768,11 @@ namespace
+@@ -1712,7 +1775,11 @@ namespace
  		}
  		int y = Header(c, a_y, Tr("任务"), any ? note : nullptr);
  		if (!g_questsLoaded) {
@@ -4463,7 +5360,7 @@ index f845d6b..e7a93ea 100644
  			return;
  		}
  		if (g_quests.empty()) {
-@@ -1730,16 +1790,25 @@ namespace
+@@ -1730,16 +1797,25 @@ namespace
  			std::vector<std::vector<std::string>> obj;
  			int                                   h = 0;  // name + objectives
  		};
@@ -4498,7 +5395,7 @@ index f845d6b..e7a93ea 100644
  		}
  		const int headerH = int(objF * 1.6f), gapH = int(H * 0.028f);
  		auto hasHeader = [&](int i, int a_first) { return !g_quests[i].group.empty() && (i == a_first || g_quests[i].group != g_quests[i - 1].group); };
-@@ -1812,6 +1881,7 @@ namespace
+@@ -1812,6 +1888,7 @@ namespace
  	// one quest: name, tracking, every displayed objective (open box = in progress, check = done, cross = failed)
  	void DrawQuestDetail(Canvas& c, const State& s, int a_y)
  	{
@@ -4506,7 +5403,7 @@ index f845d6b..e7a93ea 100644
  		const float H = float(c.h);
  		const int   pad = Pad(c);
  		const float nameF = std::max(15.0f, H * 0.05f);
-@@ -2436,6 +2506,12 @@ namespace
+@@ -2436,6 +2513,12 @@ namespace
  		return it == pages.end() ? nullptr : &it->second;
  	}
  
@@ -4519,7 +5416,7 @@ index f845d6b..e7a93ea 100644
  	// link target -> location: "page", "site:page", "site:" (home), "@live[:arg]" (same site)
  	bool WebResolve(const WebLoc& a_from, const std::string& a_target, WebLoc& a_to)
  	{
-@@ -2853,7 +2929,7 @@ namespace
+@@ -2853,7 +2936,7 @@ namespace
  		const auto& sites = Web::Sites();
  		if (a_loc.site < 0 || a_loc.site >= int(sites.size()) || Web::Ads().empty()) return false;
  		const auto& id = sites[std::size_t(a_loc.site)].id;
@@ -4528,7 +5425,7 @@ index f845d6b..e7a93ea 100644
  		for (const char* p : { "@pay:", "@buy:", "@sellitem:", "@list:", "@unlist:", "@paybounty:", "@accept:", "@refresh:" }) {
  			if (a_loc.page.rfind(p, 0) == 0) return false;
  		}
-@@ -3001,6 +3077,171 @@ namespace
+@@ -3001,17 +3084,505 @@ namespace
  		}
  	}
  
@@ -4555,18 +5452,20 @@ index f845d6b..e7a93ea 100644
 +	{
 +		std::string system, currentTarget;
 +		std::vector<const Web::Block*> bodies;
++		const Web::Block* contacts=nullptr;
 +		for (const auto& b : blocks) {
 +			if (b.kind == Web::Kind::kPair && b.text.Get() == "Current system") system = b.value.Get();
 +			if (b.kind == Web::Kind::kPair && b.text.Get() == "Current body target") currentTarget = b.value.Get();
 +			if (b.kind == Web::Kind::kLink && b.target.rfind("@cc:cruise-go:",0)==0) bodies.push_back(&b);
++			if (b.kind == Web::Kind::kLink && b.target == "@cc:contacts") contacts=&b;
 +		}
 +		if (bodies.empty()) return false; // normal loading/error text and Back link
 +		const int pad = Pad(c), width = c.w-2*pad;
 +		const float f = std::max(11.0f,float(c.h)*0.038f);
 +		const int height = limit-top;
-+		if (width < 80 || height < int(f*6)) return false;
++		if (width < 80 || height < int(f*(contacts?8.5f:6.0f))) return false;
 +		const int mapTop = top+int(f*2.35f);
-+		const int mapH = std::max(1,std::min(int(width*1.04f),height-int(f*5.7f)));
++		const int mapH = std::max(1,std::min(int(width*1.04f),height-int(f*(contacts?7.8f:5.7f))));
 +		const float cx = c.w*0.5f, cy = mapTop+mapH*0.5f;
 +		const float rx = std::min(float(width)*0.43f,float(mapH)*0.67f);
 +		constexpr float tau = 6.28318530718f;
@@ -4575,9 +5474,10 @@ index f845d6b..e7a93ea 100644
 +		const int n = int(bodies.size());
 +		g_webLinks.clear();
 +		for (const auto* b : bodies) g_webLinks.push_back({0,1,b->target,b->text.Get()});
++		if (contacts) g_webLinks.push_back({0,1,contacts->target,contacts->text.Get()});
 +		g_webContentH = g_webViewH;
 +		cur.scroll = 0;
-+		const bool initial = cur.captainInitialFocus || cur.sel < 0 || cur.sel >= n;
++		const bool initial = cur.captainInitialFocus || cur.sel < 0 || cur.sel >= n+(contacts?1:0);
 +		g_sel.page = -1;
 +		Text(c,pad,top,Fit(system,f*1.14f,width).c_str(),f*1.14f,kText);
 +		Text(c,pad,top+int(f*1.22f),"ORBIT HIERARCHY / NOT TO SCALE",f*0.58f,kDim);
@@ -4615,11 +5515,14 @@ index f845d6b..e7a93ea 100644
 +		std::sort(roots.begin(),roots.end(),byOrdinal);
 +		for(auto& kids:children) std::sort(kids.begin(),kids.end(),byOrdinal);
 +		cur.captainFamilies=CaptainFamilies::Build(roots,children);
++		if (contacts) cur.captainFamilies.push_back({n});
 +		if(initial) {
 +			cur.sel=cur.captainFamilies.empty()?0:cur.captainFamilies.front().front();
 +			for(int i=0;i<n;++i) if(!currentTarget.empty() && bodies[std::size_t(i)]->target==currentTarget) { cur.sel=i;break; }
 +		}
 +		cur.captainInitialFocus=false;
++		const bool contactSelected=contacts && cur.sel==n;
++		const int selectedBody=std::clamp(cur.sel,0,n-1);
 +		const float pr=std::clamp(rx/(roots.size()>12?24.0f:17.0f),3.0f,f*0.43f);
 +		const float outer=std::min(float(width)*0.37f,float(mapH)*0.57f);
 +		const float inner=outer*0.30f;
@@ -4665,13 +5568,13 @@ index f845d6b..e7a93ea 100644
 +		// The selected unresolved body gets an isolated marker at the bottom of the map.
 +		if(!unknown.empty()) {
 +			Text(c,pad+4,mapTop+mapH-int(f*0.9f),(std::to_string(unknown.size())+" unclassified").c_str(),f*0.65f,kDim);
-+			if(marks[std::size_t(cur.sel)].index<0) marks[std::size_t(cur.sel)]={cur.sel,float(pad+width)-f*0.85f,float(mapTop+mapH)-f*0.85f,pr};
++			if(!contactSelected && marks[std::size_t(selectedBody)].index<0) marks[std::size_t(selectedBody)]={selectedBody,float(pad+width)-f*0.85f,float(mapTop+mapH)-f*0.85f,pr};
 +		}
 +		// Painter order. Keep the selected body outline and its parent's outline on top.
-+		const Marker selected=marks[std::size_t(cur.sel)];
-+		const int psel=parent[std::size_t(cur.sel)];
++		const Marker selected=marks[std::size_t(selectedBody)];
++		const int psel=parent[std::size_t(selectedBody)];
 +		const Marker selectedParent=psel>=0?marks[std::size_t(psel)]:Marker{-1,0,0,0};
-+		const bool resolved=std::find(unknown.begin(),unknown.end(),cur.sel)==unknown.end();
++		const bool resolved=std::find(unknown.begin(),unknown.end(),selectedBody)==unknown.end();
 +		std::sort(marks.begin(),marks.end(),[](const Marker& a,const Marker& b){return a.y<b.y;});
 +		Disc(c,cx,cy,rx*0.14f,Rgb{251,169,61},0.12f);
 +		Disc(c,cx,cy,rx*0.095f,Rgb{255,192,88},0.30f);
@@ -4681,11 +5584,11 @@ index f845d6b..e7a93ea 100644
 +			const auto col=parent[std::size_t(m.index)]>=0?Rgb{177,187,198}:palette[m.index%6];
 +			CaptainSphere(c,m.x,m.y,m.r,col);
 +		}
-+		if(resolved && selectedParent.index>=0) Ring(c,selectedParent.x,selectedParent.y,selectedParent.r+3.0f,1.0f,Rgb{242,203,127});
-+		Ring(c,selected.x,selected.y,selected.r+5.0f,2.5f,orange);
++		if(!contactSelected && resolved && selectedParent.index>=0) Ring(c,selectedParent.x,selectedParent.y,selectedParent.r+3.0f,1.0f,Rgb{242,203,127});
++		if(!contactSelected) Ring(c,selected.x,selected.y,selected.r+5.0f,2.5f,orange);
 +		c.clipY0=saveY0; c.clipY1=saveY1;
 +		const int info=mapTop+mapH+int(f*0.35f);
-+		Text(c,pad,info,"SELECTED DESTINATION",f*0.60f,kDim);
++		Text(c,pad,info,(contactSelected?"CONTACT DIRECTORY":"SELECTED DESTINATION"),f*0.60f,kDim);
 +		std::string index;
 +		for(std::size_t g=0;g<cur.captainFamilies.size();++g) {
 +			const auto& family=cur.captainFamilies[g]; const auto it=std::find(family.begin(),family.end(),cur.sel);
@@ -4693,14 +5596,328 @@ index f845d6b..e7a93ea 100644
 +		}
 +		Text(c,c.w-pad-TextWidth(index.c_str(),f*0.70f),info,index.c_str(),f*0.70f,cyan);
 +		Text(c,pad,info+int(f*0.85f),Fit(g_webLinks[std::size_t(cur.sel)].label,f*1.08f,width).c_str(),f*1.08f,orange);
-+		Text(c,pad,info+int(f*2.12f),(resolved ? (psel>=0 ? "Moon of " + bodies[std::size_t(psel)]->text.Get() : std::string("Orbits " + system)) : std::string("Orbit unclassified")).c_str(),f*0.70f,kText);
++		Text(c,pad,info+int(f*2.12f),(contactSelected ? std::string("Open the last-observed contact list") : (resolved ? (psel>=0 ? "Moon of " + bodies[std::size_t(psel)]->text.Get() : std::string("Orbits " + system)) : std::string("Orbit unclassified"))).c_str(),f*0.70f,kText);
++		if (contacts) {
++			const int row=info+int(f*3.25f);
++			if (contactSelected) Rect(c,pad-2,row-3,width+4,int(f*1.65f),Rgb{25,49,65});
++			Text(c,pad,row,Fit(contacts->text.Get(),f*0.82f,width).c_str(),f*0.82f,contactSelected?orange:cyan);
++			Text(c,pad,row+int(f*0.90f),Fit(contacts->value.Get(),f*0.59f,width).c_str(),f*0.59f,kDim);
++		}
 +		return true;
++	}
++
++	// Captain command pages use one cached layout for both input and painting. Navigation
++	// never depends on a GPU draw having happened after the previous key press.
++	bool CaptainTiles(const WebLoc& loc)
++	{
++		if (!CaptainLocal(loc) || loc.page == "@cc:system-map" || loc.page == "@cc:power-read" ||
++			loc.page == "@cc:contacts" || loc.page.rfind("@cc:contact:", 0) == 0) return false;
++		const auto supported = [](const std::vector<Web::Block>& blocks) {
++			return std::none_of(blocks.begin(), blocks.end(), [](const auto& block) {
++				return block.kind == Web::Kind::kSlider || block.kind == Web::Kind::kChart ||
++					block.kind == Web::Kind::kImage || block.kind == Web::Kind::kPower || block.fraction >= 0;
++			});
++		};
++		const auto liveSupported = [&](const std::string& id) {
++			const auto it = g_webLive.find(id);
++			return it == g_webLive.end() || supported(it->second);
++		};
++		if (!loc.page.empty() && loc.page[0] == '@') return liveSupported(loc.page);
++		if (const auto* page = WebPageOf(loc)) {
++			if (!supported(page->blocks)) return false;
++			for (const auto& block : page->blocks)
++				if (block.kind == Web::Kind::kInclude && !liveSupported(block.target)) return false;
++		}
++		return true;
++	}
++
++	struct CaptainItem
++	{
++		Web::Kind kind = Web::Kind::kNote;
++		int x = 0, y = 0, w = 0, h = 0, link = -1;
++		std::string label, value, target;
++		std::vector<std::string> lines, sub;
++	};
++	struct CaptainLayout
++	{
++		std::string key;
++		std::uint64_t revision = 0, generation = 0;
++		int width = 0, height = 0, top = 0, limit = 0, pad = 0, contentH = 0;
++		float font = 0, titleFont = 0;
++		bool english = true;
++		std::vector<CaptainItem> items;
++		std::vector<WebLinkPos> links;
++		std::vector<CaptainUi::Cell> cells;
++	};
++	CaptainLayout g_captainLayout;
++	Canvas g_captainBase;
++	std::uint64_t g_captainBaseGeneration = 0;
++	int g_captainBaseScroll = -1;
++	float g_captainBaseInsetL = -1, g_captainBaseInsetT = -1;
++
++	std::pair<int, int> CaptainViewport()
++	{
++		const auto& s = g_state;
++		const bool sideways = s.rotate == 90 || s.rotate == 270;
++		const int cw = int(sideways ? g_textureHeight : g_textureWidth);
++		const int ch = std::max(16, int(std::lround(cw * s.aspect)));
++		const int ix = std::clamp(int(cw * s.insetL), 0, cw - 16), iy = std::clamp(int(ch * s.insetT), 0, ch - 16);
++		return { std::max(16, cw - ix - int(cw * s.insetR)), std::max(16, ch - iy - int(ch * s.insetB)) };
++	}
++
++	std::vector<Web::Block> CaptainBlocks(const WebLoc& cur)
++	{
++		std::vector<Web::Block> blocks;
++		auto live = [&](const std::string& id) {
++			const auto found = g_webLive.find(id);
++			if (found == g_webLive.end()) blocks.push_back(Web::Note("Updating ship data…"));
++			else blocks.insert(blocks.end(), found->second.begin(), found->second.end());
++		};
++		if (!cur.page.empty() && cur.page[0] == '@') live(cur.page);
++		else if (const auto* page = WebPageOf(cur)) {
++			for (const auto& block : page->blocks) {
++				if (block.kind == Web::Kind::kInclude) live(block.target);
++				else blocks.push_back(block);
++			}
++		}
++		return blocks;
++	}
++
++	void CaptainRememberFocus()
++	{
++		if (g_webDrawnKey == WebKey(g_webCur) && g_webCur.sel >= 0 && g_webCur.sel < int(g_webLinks.size()))
++			g_webCur.commandFocus = g_webLinks[std::size_t(g_webCur.sel)].target;
++	}
++
++	void CaptainRevealFocus()
++	{
++		auto& cur = g_webCur;
++		const int maxScroll = std::max(0, g_webContentH - g_webViewH);
++		cur.scroll = std::clamp(cur.scroll, 0, maxScroll);
++		if (cur.sel < 0 || cur.sel >= int(g_webLinks.size())) return;
++		const auto& l = g_webLinks[std::size_t(cur.sel)];
++		if (l.y < cur.scroll) cur.scroll = l.y;
++		else if (l.y + l.h > cur.scroll + g_webViewH) cur.scroll = std::min(maxScroll, l.y + l.h - g_webViewH);
++		CaptainRememberFocus();
++	}
++
++	bool MoveCaptainFocus(CaptainUi::Direction direction)
++	{
++		auto& cur = g_webCur;
++		const bool vertical = direction == CaptainUi::Direction::Up || direction == CaptainUi::Direction::Down;
++		const int sign = direction == CaptainUi::Direction::Up ? -1 : 1;
++		if (cur.sel < 0 && cur.commandScrollDirection != 0 && (!vertical || sign != cur.commandScrollDirection)) {
++			const auto found = std::find_if(g_webLinks.begin(), g_webLinks.end(), [&](const auto& link) { return link.target == cur.commandFocus; });
++			cur.sel = found == g_webLinks.end() ? (g_webLinks.empty() ? -1 : 0) : int(found - g_webLinks.begin());
++			cur.commandScrollDirection = 0;
++			CaptainRevealFocus();
++			return true;
++		}
++		if (cur.sel >= 0 || cur.commandScrollDirection == 0) {
++			const int next = CaptainUi::Step(g_captainLayout.cells, cur.sel, direction);
++			if (next != cur.sel) { cur.sel = next; CaptainRevealFocus(); return true; }
++		}
++		if (!vertical) return false;
++		const int nextScroll = std::clamp(cur.scroll + sign * std::max(1, g_webViewH * 2 / 5), 0, std::max(0, g_webContentH - g_webViewH));
++		if (nextScroll == cur.scroll) return false;
++		CaptainRememberFocus();
++		cur.scroll = nextScroll; cur.sel = -1; cur.commandScrollDirection = sign;
++		return true;
++	}
++
++	void EnsureCaptainLayout(int width, int height)
++	{
++		auto& cur = g_webCur;
++		auto& out = g_captainLayout;
++		const auto key = WebKey(cur);
++		const bool rebuild = out.key != key || out.revision != g_captainContentRevision ||
++			out.width != width || out.height != height || out.english != Lang::English();
++		if (rebuild) {
++			CaptainRememberFocus();
++			out.key = key; out.revision = g_captainContentRevision; ++out.generation;
++			out.width = width; out.height = height; out.english = Lang::English();
++			out.pad = int(width * 0.05f);
++			out.font = std::max(14.0f, std::min({ height * 0.036f, width * 0.040f, 30.0f }));
++			out.titleFont = std::max(18.0f, std::min({ height * 0.055f, width * 0.060f, 48.0f }));
++			const int status = int(height * 0.018f) + int(std::max(14.0f, height * 0.04f) * 1.45f) + 1;
++			out.top = status + int(height * 0.018f) + int(out.titleFont * 1.5f) + int(height * 0.018f);
++			out.limit = height - int(height * 0.08f) - int(height * 0.015f) - int(height * 0.01f);
++			out.items.clear(); out.links.clear(); out.cells.clear();
++			const float f = out.font, subF = f * 0.76f;
++			const int available = std::max(1, width - 2 * out.pad), gap = std::max(6, int(f * 0.42f));
++			const int tileW = std::max(1, (available - gap) / 2), inner = std::max(7, int(f * 0.50f));
++			const auto blocks = CaptainBlocks(cur);
++			int cy = 0;
++			for (std::size_t i = 0; i < blocks.size();) {
++				if (blocks[i].kind == Web::Kind::kLink) {
++					// Consecutive commands form a two-column grid; explanatory/status blocks stay full width.
++					std::size_t end = i;
++					while (end < blocks.size() && blocks[end].kind == Web::Kind::kLink) ++end;
++					for (; i < end;) {
++						const std::size_t first = out.items.size();
++						int rowH = int(f * 3.15f);
++						for (int column = 0; column < 2 && i < end; ++column, ++i) {
++							const auto& b = blocks[i];
++							CaptainItem item;
++							item.kind = b.kind; item.x = out.pad + column * (tileW + gap); item.y = cy; item.w = tileW;
++							item.target = b.target; item.label = Web::Expand(b.text.Get(), g_webVars);
++							item.value = Web::Expand(b.value.Get(), g_webVars);
++							const int textW = std::max(1, tileW - 2 * inner - int(f * 1.65f));
++							item.lines = Wrap(item.label, f, textW);
++							if (!item.value.empty()) item.sub = Wrap(item.value, subF, textW);
++							// Two subtitle lines keep boxes compact. The full command label is never shortened.
++							if (item.sub.size() > 2) { item.sub.resize(2); item.sub.back() = Fit(item.sub.back() + "…", subF, textW); }
++							item.h = 2 * inner + int(f * 1.20f) * int(item.lines.size()) + int(subF * 1.25f) * int(item.sub.size());
++							rowH = std::max(rowH, item.h);
++							out.items.push_back(std::move(item));
++						}
++						for (std::size_t j = first; j < out.items.size(); ++j) {
++							auto& item = out.items[j]; item.h = rowH; item.link = int(out.links.size());
++							WebLinkPos link{ item.y, item.h, item.target, item.label };
++							link.x = item.x; link.w = item.w; link.tile = true;
++							out.links.push_back(std::move(link));
++							out.cells.push_back({ item.x, item.y, item.w, item.h });
++						}
++						cy += rowH + gap;
++					}
++					continue;
++				}
++				const auto& b = blocks[i++];
++				CaptainItem item;
++				item.kind = b.kind; item.x = out.pad; item.y = cy; item.w = available;
++				item.label = Web::Expand(b.text.Get(), g_webVars); item.value = Web::Expand(b.value.Get(), g_webVars);
++				if (b.kind == Web::Kind::kRule) item.h = int(f * 0.45f);
++				else if (b.kind == Web::Kind::kPair) {
++					item.lines = Wrap(item.label, subF, available);
++					const bool fits = TextWidth(item.label.c_str(), subF) + TextWidth(item.value.c_str(), f) + int(f) < available;
++					item.sub = Wrap(item.value, f, available);
++					item.h = int(f * 1.30f) * int(item.sub.size()) + (fits ? 0 : int(subF * 1.3f) * int(item.lines.size())) + int(f * 0.3f);
++					if (fits) item.lines.clear();
++				} else {
++					const float font = b.kind == Web::Kind::kParagraph ? f : subF;
++					item.lines = Wrap(item.label, font, available);
++					item.h = int(font * 1.35f) * int(item.lines.size()) + int(f * 0.35f);
++				}
++				cy += item.h;
++				out.items.push_back(std::move(item));
++			}
++			out.contentH = cy;
++		}
++		const bool publish = rebuild || g_webDrawnKey != key;
++		if (publish) g_webLinks = out.links;
++		g_webDrawnKey = key;
++		g_webContentH = out.contentH;
++		g_webViewH = std::max(1, out.limit - out.top);
++		if (publish || cur.captainInitialFocus) {
++			if (!cur.commandFocus.empty() && cur.commandScrollDirection == 0) {
++				const auto found = std::find_if(g_webLinks.begin(), g_webLinks.end(), [&](const auto& link) { return link.target == cur.commandFocus; });
++				if (found != g_webLinks.end()) cur.sel = int(found - g_webLinks.begin());
++			}
++			if (cur.captainInitialFocus || (cur.sel < 0 && cur.commandScrollDirection == 0)) cur.sel = g_webLinks.empty() ? -1 : 0;
++			else if (cur.sel >= int(g_webLinks.size())) cur.sel = int(g_webLinks.size()) - 1;
++			cur.captainInitialFocus = false;
++			CaptainRevealFocus();
++		}
++	}
++
++	std::pair<int, const char*> CaptainTileIcon(const std::string& target)
++	{
++		if (target == "@cc:quests") return { 0xE81C, "Q" };
++		if (target.find("takeoff") != std::string::npos) return { 0xE74A, "↑" };
++		if (target.find("undock") != std::string::npos) return { 0xE8A7, "↗" };
++		if (target.find("patrol") != std::string::npos) return { 0xE895, "P" };
++		if (target.find("power") != std::string::npos) return { 0xE713, "E" };
++		if (target.find("throttle") != std::string::npos) return { 0xE9D9, "T" };
++		if (target.find("cruise") != std::string::npos) return { 0xE707, "C" };
++		if (target.find("map") != std::string::npos || target == "ftl" || target.find("jump") != std::string::npos) return { 0xE707, "N" };
++		if (target == "home") return { 0xE80F, "H" };
++		return { 0xE76C, "›" };
++	}
++
++	void PaintCaptainItem(Canvas& c, const CaptainItem& item, int scroll, bool selected)
++	{
++		const auto& layout = g_captainLayout;
++		const int y = layout.top + item.y - scroll;
++		if (y + item.h < layout.top || y >= layout.limit) return;
++		const float f = layout.font, subF = f * 0.76f;
++		if (item.link >= 0) {
++			const int inner = std::max(7, int(f * 0.50f)), iconW = int(f * 1.35f);
++			const Rgb fg = selected ? kSelText : kText, muted = selected ? Rgb{ 71, 84, 98 } : kDim;
++			Rect(c, item.x, y, item.w, item.h, selected ? kSelBg : kPanel);
++			Frame(c, item.x, y, item.w, item.h, selected ? 2 : 1, selected ? kSelBg : kLine);
++			const auto [icon, fallback] = CaptainTileIcon(item.target);
++			if (HasIcon(icon)) Icon(c, item.x + inner + iconW / 2, y + item.h / 2, icon, f * 1.25f, selected ? fg : kStripe[3]);
++			else TextCentered(c, item.x + inner + iconW / 2, y + item.h / 2 - int(f * 0.70f), fallback, f * 1.15f, selected ? fg : kStripe[3]);
++			const int textX = item.x + inner + int(f * 1.65f);
++			const int textH = int(f * 1.20f) * int(item.lines.size()) + int(subF * 1.25f) * int(item.sub.size());
++			int ty = y + (item.h - textH) / 2;
++			for (const auto& line : item.lines) { Text(c, textX, ty, line.c_str(), f, fg); ty += int(f * 1.20f); }
++			for (const auto& line : item.sub) { Text(c, textX, ty, line.c_str(), subF, muted); ty += int(subF * 1.25f); }
++			return;
++		}
++		if (item.kind == Web::Kind::kRule) { Rect(c, item.x, y + item.h / 2, item.w, 1, kLine); return; }
++		if (item.kind == Web::Kind::kPair) {
++			int ty = y;
++			if (item.lines.empty()) {
++				Text(c, item.x, ty + int(f * 0.12f), item.label.c_str(), subF, kDim);
++				Text(c, item.x + item.w - TextWidth(item.value.c_str(), f), ty, item.value.c_str(), f, kText);
++			} else {
++				for (const auto& line : item.lines) { Text(c, item.x, ty, line.c_str(), subF, kDim); ty += int(subF * 1.3f); }
++				for (const auto& line : item.sub) { Text(c, item.x, ty, line.c_str(), f, kText); ty += int(f * 1.3f); }
++			}
++			return;
++		}
++		const float font = item.kind == Web::Kind::kParagraph ? f : subF;
++		const Rgb color = item.kind == Web::Kind::kHeading ? kStripe[1] : item.kind == Web::Kind::kParagraph ? kText : kDim;
++		int ty = y;
++		for (const auto& line : item.lines) { Text(c, item.x, ty, line.c_str(), font, color); ty += int(font * 1.35f); }
++	}
++
++	void DrawCaptainCommands(Canvas& c, int statusBottom)
++	{
++		EnsureCaptainLayout(c.w, c.h);
++		const auto& layout = g_captainLayout;
++		const int pad = layout.pad, y = statusBottom + int(c.h * 0.018f);
++		const float tf = layout.titleFont;
++		const int bw = std::max(3, int(tf * 0.15f)), gap = std::max(2, bw / 2);
++		Stripes(c, pad, y + int(tf * 0.15f), bw, int(tf * 0.90f), gap);
++		const int titleX = pad + 4 * (bw + gap) + int(tf * 0.3f);
++		Text(c, titleX, y, Fit(WebTitle(g_webCur), tf, c.w - titleX - pad).c_str(), tf, kText);
++		Rect(c, pad, layout.top - int(c.h * 0.012f), c.w - 2 * pad, 1, kLine);
++		Prompts(c, { { "↑↓←→", Tr("选择") }, { "Enter", Tr("打开") }, { Tr("退格"), Tr("返回") } });
++		// Cache all unselected text/panels. A focus move only copies this area and paints
++		// one selected tile, avoiding repeated wrapping and repainting every command.
++		const int oldY0 = c.clipY0, oldY1 = c.clipY1;
++		c.clipY0 = layout.top; c.clipY1 = layout.limit;
++		const bool repaint = g_captainBaseGeneration != layout.generation || g_captainBaseScroll != g_webCur.scroll ||
++			g_captainBase.w != c.w || g_captainBase.h != c.h ||
++			g_captainBaseInsetL != g_state.insetL || g_captainBaseInsetT != g_state.insetT;
++		if (repaint) {
++			for (const auto& item : layout.items) PaintCaptainItem(c, item, g_webCur.scroll, false);
++			g_captainBase = c;
++			g_captainBaseGeneration = layout.generation; g_captainBaseScroll = g_webCur.scroll;
++			g_captainBaseInsetL = g_state.insetL; g_captainBaseInsetT = g_state.insetT;
++		} else {
++			const int first = std::max(0, layout.top), last = std::min(c.h, layout.limit);
++			for (int row = first; row < last; ++row)
++				std::memcpy(c.px.data() + std::size_t(row) * c.w * 4, g_captainBase.px.data() + std::size_t(row) * c.w * 4, std::size_t(c.w) * 4);
++		}
++		for (const auto& item : layout.items) if (item.link == g_webCur.sel && item.link >= 0) { PaintCaptainItem(c, item, g_webCur.scroll, true); break; }
++		if (g_webContentH > g_webViewH) {
++			const int track = layout.limit - layout.top, thumb = std::max(12, track * g_webViewH / g_webContentH);
++			const int ty = layout.top + (track - thumb) * g_webCur.scroll / std::max(1, g_webContentH - g_webViewH);
++			Rect(c, c.w - std::max(4, pad / 3), ty, 2, thumb, kDim);
++		}
++		c.clipY0 = oldY0; c.clipY1 = oldY1;
++		// Immediate focus and page feedback: no text-morph frames or scroll backlog.
++		g_selMoving = false;
 +	}
 +
  	void DrawWebSite(Canvas& c, const State&, int a_y)
  	{
++		if (CaptainTiles(g_webCur)) { DrawCaptainCommands(c, a_y); return; }
  		const float H = float(c.h), W = float(c.w);
-@@ -3008,10 +3249,13 @@ namespace
+ 		const int   pad = Pad(c);
  		auto&       cur = g_webCur;
  		const auto& site = Web::Sites()[std::size_t(cur.site)];
  		const auto  key = WebKey(cur);
@@ -4712,11 +5929,11 @@ index f845d6b..e7a93ea 100644
  		// the selection from the last layout of this page: a slider takes Left / Right
  		const bool  onSlider = g_webDrawnKey == key && cur.sel >= 0 && cur.sel < int(g_webLinks.size()) && g_webLinks[std::size_t(cur.sel)].slider;
 -		const int   bottom = onSlider ? Prompts(c, { { "←→", Tr("调整数量") }, { "Enter", Tr("确认") }, { Tr("退格"), Tr("返回") } }) :
-+		const int   bottom = mapPage ? Prompts(c, { { "↑↓", "Family" }, { "←→", "Planet" }, { "Enter", "Cruise" }, { Tr("退格"), Tr("返回") } }) : powerPage ? Prompts(c, { { "↑↓", "Select" }, { "←→", "- / +" }, { "Enter", "Open / refresh" }, { Tr("退格"), Tr("返回") } }) : local && !onSlider ? Prompts(c, { { "Enter", Tr("打开") }, { Tr("退格"), Tr("返回") } }) : onSlider ? Prompts(c, { { "←→", Tr("调整数量") }, { "Enter", Tr("确认") }, { Tr("退格"), Tr("返回") } }) :
++		const int   bottom = mapPage ? Prompts(c, { { "↑↓", "Group" }, { "←→", "Body" }, { "Enter", "Select" }, { Tr("退格"), Tr("返回") } }) : powerPage ? Prompts(c, { { "↑↓", "Select" }, { "←→", "- / +" }, { "Enter", "Open / refresh" }, { Tr("退格"), Tr("返回") } }) : local && !onSlider ? Prompts(c, { { "Enter", Tr("打开") }, { Tr("退格"), Tr("返回") } }) : onSlider ? Prompts(c, { { "←→", Tr("调整数量") }, { "Enter", Tr("确认") }, { Tr("退格"), Tr("返回") } }) :
  		                                Prompts(c, { { "→", fav ? Tr("取消收藏") : Tr("收藏") }, { "Enter", Tr("打开") }, { Tr("退格"), Tr("返回") } });
  		const float tf = std::max(18.0f, H * 0.062f);
  		int         y = Header(c, a_y, Fit(WebTitle(cur), tf, c.w - 2 * pad - int(tf * 1.2f)).c_str());
-@@ -3022,18 +3266,18 @@ namespace
+@@ -3022,18 +3593,18 @@ namespace
  				if (ch == ':') ch = '/';
  			}
  		}
@@ -4738,7 +5955,7 @@ index f845d6b..e7a93ea 100644
  			if (HasIcon(0xE871)) Icon(c, c.w / 2, top + int(H * 0.12f), 0xE871, H * 0.08f, kDim);
  			TextCentered(c, c.w / 2, top + int(H * 0.2f), Tr("无法连接到星网"), std::max(16.0f, H * 0.05f), kText);
  			int ly = top + int(H * 0.28f);
-@@ -3048,10 +3292,10 @@ namespace
+@@ -3048,10 +3619,10 @@ namespace
  		auto addLive = [&](const std::string& a_id) {
  			const auto it = g_webLive.find(a_id);
  			if (it == g_webLive.end()) {
@@ -4751,7 +5968,7 @@ index f845d6b..e7a93ea 100644
  			blocks.insert(blocks.end(), it->second.begin(), it->second.end());
  		};
  		if (!cur.page.empty() && cur.page[0] == '@') {
-@@ -3065,6 +3309,7 @@ namespace
+@@ -3065,6 +3636,7 @@ namespace
  			blocks.push_back(Web::Heading("404"));
  			blocks.push_back(Web::Paragraph(Tr("页面不存在。")));
  		}
@@ -4759,7 +5976,7 @@ index f845d6b..e7a93ea 100644
  		// one sponsored link per page, at the end
  		if (ShowsAds(cur) && blocks.size() >= 2) {
  			const auto& ad = Web::Ads()[AdFor(key)];
-@@ -3102,6 +3347,20 @@ namespace
+@@ -3102,6 +3674,20 @@ namespace
  				it.h = int(f * 1.5f) + int(f * 1.3f) * int(it.sub.size()) + (b.fraction >= 0 ? barH + int(f * 0.4f) : 0) + int(f * 0.35f);
  				break;
  			}
@@ -4780,7 +5997,7 @@ index f845d6b..e7a93ea 100644
  			case Web::Kind::kLink:
  			case Web::Kind::kAd: {
  				it.link = int(g_webLinks.size());
-@@ -3157,6 +3416,24 @@ namespace
+@@ -3157,6 +3743,24 @@ namespace
  		const int maxScroll = std::max(0, cy - g_webViewH);
  		cur.scroll = std::clamp(cur.scroll, 0, maxScroll);
  		if (cur.sel >= int(g_webLinks.size())) cur.sel = -1;
@@ -4805,7 +6022,7 @@ index f845d6b..e7a93ea 100644
  		// selection box over the selected link
  		FRect box{ -1, -1, 0, 0 };
  		if (cur.sel >= 0) {
-@@ -3170,7 +3447,7 @@ namespace
+@@ -3170,7 +3774,7 @@ namespace
  		const int saveY0 = c.clipY0, saveY1 = c.clipY1;
  		c.clipY0 = top;
  		c.clipY1 = limit;
@@ -4814,7 +6031,7 @@ index f845d6b..e7a93ea 100644
  			Rect(c, int(std::lround(box.x)), int(std::lround(box.y)), int(std::lround(box.w)), int(std::lround(box.h)), kSelBg);
  		}
  		for (std::size_t i = 0; i < items.size(); ++i) {
-@@ -3223,6 +3500,50 @@ namespace
+@@ -3223,6 +3827,50 @@ namespace
  				Rect(c, pad, iy + it.h - int(f * 0.2f), c.w - 2 * pad, 1, kLine, 0.5f);
  				break;
  			}
@@ -4865,7 +6082,7 @@ index f845d6b..e7a93ea 100644
  			case Web::Kind::kLink:
  			case Web::Kind::kAd: {
  				const auto& l = g_webLinks[std::size_t(it.link)];
-@@ -3613,6 +3934,9 @@ namespace Ui
+@@ -3613,6 +4261,9 @@ namespace Ui
  	bool Init(LogFn a_log)
  	{
  		g_log = a_log;
@@ -4875,7 +6092,15 @@ index f845d6b..e7a93ea 100644
  		g_fontOk = LoadFont();
  		return g_fontOk;
  	}
-@@ -3650,11 +3974,11 @@ namespace Ui
+@@ -3641,6 +4292,7 @@ namespace Ui
+ 		std::lock_guard lk(g_lock);
+ 		auto&           st = g_state;
+ 		const int       before = st.page;
++		const bool captainBefore = st.page == kWebPage && CaptainTiles(g_webCur);
+ 		const int       n = int(std::size(kApps));
+ 		const int       cols = 4;
+ 		Action          act = Action::kNone;
+@@ -3650,11 +4302,11 @@ namespace Ui
  			st.openedApp = kAppCharge;
  			st.chargeStep = 0;
  		}
@@ -4892,7 +6117,7 @@ index f845d6b..e7a93ea 100644
  			st.page = kHome;
  			a_key = Key::kEnter;
  		}
-@@ -3709,11 +4033,27 @@ namespace Ui
+@@ -3709,11 +4361,27 @@ namespace Ui
  				}
  				if (st.page == kWebPage) {
  					g_webCur = {};
@@ -4920,15 +6145,21 @@ index f845d6b..e7a93ea 100644
  				}
  				break;
  			default: return Action::kNone;
-@@ -4066,10 +4406,25 @@ namespace Ui
+@@ -4063,13 +4731,31 @@ namespace Ui
+ 			break;
+ 		}
+ 		case kWebPage: {
++			if (CaptainTiles(g_webCur)) { const auto [width, height] = CaptainViewport(); EnsureCaptainLayout(width, height); }
  			auto&       w = g_webCur;
  			const auto& sites = Web::Sites();
  			auto        go = [&](WebLoc a_to) {
++				if (CaptainTiles(w)) CaptainRememberFocus();
 +				g_captainCommand.clear();
  				g_webBack.push_back(w);
  				if (g_webBack.size() > 40) g_webBack.erase(g_webBack.begin());
  				w = std::move(a_to);
 +				if (CaptainLocal(w)) {
++					++g_captainContentRevision;
 +					w.captainInitialFocus = true;
 +					w.sel = -1;
 +					w.scroll = 0;
@@ -4938,7 +6169,7 @@ index f845d6b..e7a93ea 100644
 +				}
 +				if (CaptainLocal(w) && w.page == "ftl") g_webLive.erase("@cc:ftl-list");
  				if (Online()) g_webVisited.insert(WebKey(w));
-+				if (CaptainLocal(w) && (w.page == "@cc:power-read" || w.page == "@cc:system-map" || w.page == "@cc:ftl-list")) {
++				if (CaptainLocal(w) && (w.page == "@cc:power-read" || w.page == "@cc:system-map" || w.page == "@cc:ftl-list" || w.page == "@cc:contacts" || w.page.rfind("@cc:contact:",0)==0)) {
 +					g_webLive.erase(w.page); // never use a stale power snapshot on entry
 +					g_webDrawnKey.clear();
 +					g_webLinks.clear();
@@ -4946,23 +6177,39 @@ index f845d6b..e7a93ea 100644
  				g_sel.page = -1;
  				webMove = 1;
  				// recent pages (newest first, one entry per page)
-@@ -4273,6 +4628,7 @@ namespace Ui
+@@ -4266,6 +4952,7 @@ namespace Ui
+ 				}
+ 				break;
+ 			}
++			const bool commandTiles = CaptainTiles(w);
+ 			const bool laid = g_webDrawnKey == WebKey(w);
+ 			const int  nl = laid ? int(g_webLinks.size()) : 0;
+ 			const int  view = g_webViewH;
+@@ -4273,6 +4960,11 @@ namespace Ui
  			const int  maxScroll = laid ? std::max(0, g_webContentH - view) : 0;
  			switch (a_key) {
  			case Key::kDown: {
++				if (commandTiles && nl) {
++					if (!MoveCaptainFocus(CaptainUi::Direction::Down)) return Action::kNone;
++					break;
++				}
 +				if (st.openedApp == kAppCaptain && CaptainLocal(w) && w.page == "@cc:system-map" && nl && !w.captainFamilies.empty()) { w.sel=CaptainFamilies::Step(w.captainFamilies,w.sel,1,false); break; }
  				int next = w.sel + 1;
  				if (w.sel < 0) {
  					next = 0;
-@@ -4291,6 +4647,7 @@ namespace Ui
+@@ -4291,6 +4983,11 @@ namespace Ui
  				break;
  			}
  			case Key::kUp: {
++				if (commandTiles && nl) {
++					if (!MoveCaptainFocus(CaptainUi::Direction::Up)) return Action::kNone;
++					break;
++				}
 +				if (st.openedApp == kAppCaptain && CaptainLocal(w) && w.page == "@cc:system-map" && nl && !w.captainFamilies.empty()) { w.sel=CaptainFamilies::Step(w.captainFamilies,w.sel,-1,false); break; }
  				int prev = w.sel - 1;
  				if (w.sel < 0) {
  					prev = nl - 1;
-@@ -4305,6 +4662,7 @@ namespace Ui
+@@ -4305,6 +5002,7 @@ namespace Ui
  					w.scroll = std::max(0, w.scroll - step);
  					if (w.sel >= 0 && g_webLinks[std::size_t(w.sel)].y + g_webLinks[std::size_t(w.sel)].h > w.scroll + view) w.sel = -1;
  				} else if (w.sel >= 0) {
@@ -4970,7 +6217,7 @@ index f845d6b..e7a93ea 100644
  					w.sel = -1;
  				} else {
  					return Action::kNone;
-@@ -4312,8 +4670,25 @@ namespace Ui
+@@ -4312,8 +5010,25 @@ namespace Ui
  				break;
  			}
  			case Key::kEnter: {
@@ -4996,7 +6243,7 @@ index f845d6b..e7a93ea 100644
  				if (keyboard(link.target)) {  // a search box: the on-screen keyboard
  					if (a_feedback) *a_feedback = Feedback::kOpen;
  					break;
-@@ -4324,11 +4699,29 @@ namespace Ui
+@@ -4324,11 +5039,33 @@ namespace Ui
  					return Action::kNone;
  				}
  				if (!to.page.empty() && to.page[0] == '@') to.title = link.label;
@@ -5010,6 +6257,10 @@ index f845d6b..e7a93ea 100644
  			}
  			case Key::kLeft:
  			case Key::kRight: {
++				if (commandTiles) {
++					if (!MoveCaptainFocus(a_key == Key::kRight ? CaptainUi::Direction::Right : CaptainUi::Direction::Left)) return Action::kNone;
++					break;
++				}
 +				if (st.openedApp == kAppCaptain && CaptainLocal(w) && w.page == "@cc:system-map") {
 +					if (!nl || w.captainFamilies.empty()) return Action::kNone;
 +					w.sel=CaptainFamilies::Step(w.captainFamilies,w.sel,a_key==Key::kRight?1:-1,true);
@@ -5026,7 +6277,7 @@ index f845d6b..e7a93ea 100644
  				if (w.sel >= 0 && w.sel < nl && g_webLinks[std::size_t(w.sel)].slider) {  // a number picker
  					const auto& l = g_webLinks[std::size_t(w.sel)];
  					const auto  now = std::chrono::steady_clock::now();
-@@ -4343,7 +4736,7 @@ namespace Ui
+@@ -4343,7 +5080,7 @@ namespace Ui
  					if (g_webSliders.size() > 200) g_webSliders.erase(g_webSliders.begin());
  					break;
  				}
@@ -5035,7 +6286,7 @@ index f845d6b..e7a93ea 100644
  				// Right: add to / remove from the favourites
  				const auto key = WebKey(w);
  				const auto it = std::find_if(g_webFavs.begin(), g_webFavs.end(), [&](const WebFav& a_f) { return WebKey(a_f.loc) == key; });
-@@ -4362,12 +4755,14 @@ namespace Ui
+@@ -4362,12 +5099,14 @@ namespace Ui
  				break;
  			}
  			case Key::kBack: {
@@ -5050,7 +6301,19 @@ index f845d6b..e7a93ea 100644
  				}
  				g_sel.page = -1;
  				webMove = -1;
-@@ -4445,6 +4840,31 @@ namespace Ui
+@@ -4434,6 +5173,11 @@ namespace Ui
+ 			g_pendingTile = st.openedApp;
+ 			g_animating = true;  // raise the screen writer's frame rate before the next Render
+ 		}
++		if (captainBefore || (st.page == kWebPage && CaptainTiles(g_webCur))) {
++			// Commands update on the next real frame; rapid keys never queue slide animations.
++			g_pending = Anim::kNone; g_anim.kind = Anim::kNone; g_scroll.active = false;
++			g_sel.active = false; g_selMoving = false; g_animating = false;
++		}
+ 		g_camOpen = st.page == kCameraPage;
+ 		++g_version;
+ 		return act;
+@@ -4445,6 +5189,31 @@ namespace Ui
  		g_state.page = g_battery <= 0 ? kChargePage : kHome;
  		g_state.openedApp = g_battery <= 0 ? int(kAppCharge) : g_state.openedApp;
  		g_state.chargeStep = 0;
@@ -5074,7 +6337,7 @@ index f845d6b..e7a93ea 100644
 +				g_webDrawnKey.clear();
 +				g_webLinks.clear();
 +				g_sel.page = -1;
-+				Log("captain 0.5.12: default landing page opened (flight controls and quests)");
++				Log("captain 0.5.13: default landing page opened (flight controls and quests)");
 +			} else {
 +				Log("captain: default landing page unavailable; showing app grid");
 +			}
@@ -5082,7 +6345,7 @@ index f845d6b..e7a93ea 100644
  		g_camOpen = false;
  		g_signal = -1;  // measured again by the game thread (the player may have moved since)
  		g_anim.kind = Anim::kNone;
-@@ -4454,6 +4874,7 @@ namespace Ui
+@@ -4454,6 +5223,7 @@ namespace Ui
  	}
  
  	bool Animating() { return g_animating.load(); }
@@ -5090,7 +6353,15 @@ index f845d6b..e7a93ea 100644
  
  	bool AtHome()
  	{
-@@ -4625,12 +5046,56 @@ namespace Ui
+@@ -4601,6 +5371,7 @@ namespace Ui
+ 	{
+ 		std::lock_guard lk(g_lock);
+ 		Web::Load(a_folder, g_log);
++		++g_captainContentRevision;
+ 		Log("web: %d sites", int(Web::Sites().size()));
+ 		if (a_folder && *a_folder) {
+ 			const std::string folder = a_folder;
+@@ -4625,15 +5396,59 @@ namespace Ui
  	std::vector<std::string> WantsWeb()
  	{
  		std::lock_guard lk(g_lock);
@@ -5147,8 +6418,20 @@ index f845d6b..e7a93ea 100644
 +		}
  		g_webLive[a_id] = std::move(a_blocks);
  		const auto shown = WebLiveIds(g_webCur);
- 		if (g_state.page == kWebPage && std::find(shown.begin(), shown.end(), a_id) != shown.end()) ++g_version;
-@@ -4711,13 +5176,49 @@ namespace Ui
+-		if (g_state.page == kWebPage && std::find(shown.begin(), shown.end(), a_id) != shown.end()) ++g_version;
++		if (g_state.page == kWebPage && std::find(shown.begin(), shown.end(), a_id) != shown.end()) { ++g_version; ++g_captainContentRevision; }
+ 		// 7. keep only live pages the current page or the history can show again
+ 		if (g_webLive.size() > 32) {
+ 			std::set<std::string> keep(shown.begin(), shown.end());
+@@ -4651,6 +5466,7 @@ namespace Ui
+ 		std::lock_guard lk(g_lock);
+ 		if (a_vars == g_webVars) return;
+ 		g_webVars = std::move(a_vars);
++		++g_captainContentRevision;
+ 		if (g_state.page == kWebPage) ++g_version;
+ 	}
+ 
+@@ -4711,13 +5527,49 @@ namespace Ui
  		return g_quests[std::clamp(g_state.questScroll, 0, int(g_quests.size()) - 1)];
  	}
  
@@ -5199,7 +6482,7 @@ index f845d6b..e7a93ea 100644
  		for (int i = 0; selected && i < int(g_quests.size()); ++i) {
  			if (g_quests[i].formID == selected) {
  				g_state.questScroll = i;
-@@ -4725,6 +5226,7 @@ namespace Ui
+@@ -4725,6 +5577,7 @@ namespace Ui
  			}
  		}
  		g_questsLoaded = true;
@@ -5207,7 +6490,22 @@ index f845d6b..e7a93ea 100644
  		if (g_state.questScroll >= int(g_quests.size())) {
  			g_state.questScroll = std::max(0, int(g_quests.size()) - 1);
  		}
-@@ -4838,7 +5340,7 @@ namespace Ui
+@@ -4796,12 +5649,12 @@ namespace Ui
+ 		return kOpenKeys[std::clamp(a_index, 0, int(std::size(kOpenKeys)) - 1)].name;
+ 	}
+ 
+-	bool Render(std::uint8_t* a_dst, std::uint32_t a_pitch, std::uint32_t a_width, std::uint32_t a_height)
++	static bool RenderLocked(std::uint8_t* a_dst, std::uint32_t a_pitch, std::uint32_t a_width, std::uint32_t a_height)
+ 	{
+ 		if (!g_fontOk) {
+ 			return false;
+ 		}
+-		std::lock_guard lk(g_lock);
++		g_textureWidth = a_width; g_textureHeight = a_height;
+ 		const State s = g_state;
+ 		const bool  sideways = s.rotate == 90 || s.rotate == 270;
+ 		// the upright view spans the texture's width (or height when sideways); its height follows the aspect
+@@ -4838,7 +5691,7 @@ namespace Ui
  					}
  					const bool wake = g_pending == Anim::kWake;
  					const bool open = g_pending == Anim::kLaunch || g_pending == Anim::kClose;
@@ -5216,7 +6514,7 @@ index f845d6b..e7a93ea 100644
  					g_scroll.active = false;
  					transition = true;
  				}
-@@ -4903,34 +5405,76 @@ namespace Ui
+@@ -4903,34 +5756,89 @@ namespace Ui
  		g_animating = g_anim.kind != Anim::kNone || g_pending != Anim::kNone || bannerMoving || g_selMoving || g_scroll.active;
  		const float bright = s.brightness / 100.0f * g_fade;
  		g_drawn = s;
@@ -5309,16 +6607,29 @@ index f845d6b..e7a93ea 100644
 +			textureBright = bright;
 +			textureRotate = s.rotate;
 +			textureMirror = s.mirror;
-+		}
+ 		}
 +		for (std::uint32_t y = 0; y < a_height; ++y) {
 +			std::memcpy(a_dst + std::size_t(y) * a_pitch, texture.px.data() + std::size_t(y) * a_width * 4, std::size_t(a_width) * 4);
- 		}
++		}
 +		g_frameVersion.store(g_version.load(std::memory_order_relaxed), std::memory_order_relaxed);
  		return true;
  	}
++
++	bool Render(std::uint8_t* dst, std::uint32_t pitch, std::uint32_t width, std::uint32_t height)
++	{
++		std::lock_guard lock(g_lock);
++		return RenderLocked(dst, pitch, width, height);
++	}
++
++	RenderResult TryRender(std::uint8_t* dst, std::uint32_t pitch, std::uint32_t width, std::uint32_t height)
++	{
++		std::unique_lock lock(g_lock, std::try_to_lock);
++		if (!lock.owns_lock()) return RenderResult::kBusy;
++		return RenderLocked(dst, pitch, width, height) ? RenderResult::kReady : RenderResult::kNoFont;
++	}
  }
 diff --git a/plugin/src/ui.h b/plugin/src/ui.h
-index 1d99b6f..3430e43 100644
+index 1d99b6f..b79d512 100644
 --- a/plugin/src/ui.h
 +++ b/plugin/src/ui.h
 @@ -36,7 +36,7 @@ namespace Ui
@@ -5358,6 +6669,15 @@ index 1d99b6f..3430e43 100644
  	void        SetWeb(const std::string& a_id, std::vector<Web::Block> a_blocks);
  	void        SetWebVars(std::map<std::string, std::string> a_vars);  // {name}, {credits}, ...
  
+@@ -186,5 +193,8 @@ namespace Ui
+ 
+ 	// Write the current frame into an R8G8B8A8 texture-sized buffer (a_pitch bytes per row).
+ 	// Returns false if the UI is not ready (no font).
++	enum class RenderResult { kReady, kBusy, kNoFont };
++	// The game submission hook must not wait behind input or another UI update.
++	RenderResult TryRender(std::uint8_t* a_dst, std::uint32_t a_pitch, std::uint32_t a_width, std::uint32_t a_height);
+ 	bool Render(std::uint8_t* a_dst, std::uint32_t a_pitch, std::uint32_t a_width, std::uint32_t a_height);
+ }
 diff --git a/plugin/src/web.cpp b/plugin/src/web.cpp
 index 780b331..c3549d6 100644
 --- a/plugin/src/web.cpp
@@ -5382,6 +6702,119 @@ index 78f599e..c0dbf4c 100644
  		kSlider,     // number picker: text = label, value = line under it, target = link; "{n}" / "{total}" in both are
  		             // the picked number and number x unit; series = { min, max, start, unit }. Left / Right change it
  	};
+diff --git a/plugin/test/captain_contacts_test.cpp b/plugin/test/captain_contacts_test.cpp
+new file mode 100644
+index 0000000..3021f51
+--- /dev/null
++++ b/plugin/test/captain_contacts_test.cpp
+@@ -0,0 +1,107 @@
++#include "captain_contacts_cache.h"
++
++#include <cstdlib>
++#include <iostream>
++
++namespace {
++int checks = 0;
++void Check(bool value, const char* message) {
++    ++checks;
++    if (!value) { std::cerr << "FAIL: " << message << '\n'; std::exit(1); }
++}
++CaptainContacts::RawMarker Known(std::uint32_t id = 42) {
++    return {id, 4, "Sensor contact", "A visible quest", true, true, true, true, true, true, true, false};
++}
++}
++
++int main()
++{
++    using namespace CaptainContacts;
++    auto raw = Known();
++    auto contact = CopyVisible(raw);
++    Check(contact && contact->identified && contact->label == "Sensor contact", "native visible discovered label");
++    Check(contact && contact->quest == "A visible quest", "visible discovered quest");
++    for (unsigned type = 0; type < 4; ++type) {
++        auto value = raw; value.bodyType = type;
++        Check(!CopyVisible(value), "celestial body excluded from contacts");
++    }
++    auto value = raw; value.id = 0; Check(!CopyVisible(value), "zero identity rejected");
++    value = raw; value.visible = false; Check(!CopyVisible(value), "hidden marker excluded");
++    value = raw; value.visibilityKnown = false; Check(!CopyVisible(value), "missing visibility fails closed");
++    value = raw; value.matchesFilter = false; Check(!CopyVisible(value), "filtered marker excluded");
++    value = raw; value.filterKnown = false; Check(!CopyVisible(value), "missing filter fails closed");
++    for (int kind = 0; kind < 4; ++kind) {
++        value = raw;
++        if (kind == 0) value.discovered = false;
++        if (kind == 1) value.discoveryKnown = false;
++        if (kind == 2) value.hiddenText = true;
++        if (kind == 3) value.hiddenTextKnown = false;
++        value.label = "Secret encounter name"; value.quest = "Secret quest";
++        const auto copied = CopyVisible(value);
++        Check(copied && !copied->identified, "unknown/hidden discovery stays unlabelled");
++        Check(copied && copied->label == "Unidentified contact" && copied->quest.empty(), "no hidden text retained");
++    }
++    value = raw; value.label = std::string(MaxText + 1, 'x');
++    Check(CopyVisible(value)->label == "Unidentified contact", "oversized text excluded");
++    value = raw; value.label = "Bad\nname";
++    Check(CopyVisible(value)->label == "Unidentified contact", "control characters excluded");
++    value = raw; value.label = "Étoile — 信号";
++    Check(CopyVisible(value)->label == value.label, "UTF-8 preserved");
++
++    SystemWitness witness;
++    const auto systemOf=[](unsigned body){return body<100 ? 100u : 200u;};
++    Check(!witness.Matches(100,systemOf), "missing same-payload celestial witness rejected");
++    witness.Add(1,2); witness.Add(2,3);
++    Check(witness.Matches(100,systemOf), "planet and moon independently identify current-system payload");
++    Check(!witness.Matches(200,systemOf), "stale foreign-system payload rejected after native view changes");
++    witness.Add(101,2);
++    Check(!witness.Matches(100,systemOf), "mixed old/new system payload rejected");
++    witness={};
++    witness.Add(42,4);
++    Check(witness.bodies.empty(), "opaque contact IDs never used for galaxy lookup");
++    for (unsigned i=1;i<=64;++i) witness.Add(i,2);
++    witness.Add(1,2);
++    Check(!witness.overflow && witness.bodies.size()==64 && witness.Matches(100,systemOf), "duplicate witness does not consume bound");
++    witness.Add(101,3);
++    Check(witness.overflow && !witness.Matches(100,systemOf), "conflicting 65th witness fails closed instead of being ignored");
++    witness={}; witness.Add(1,2);
++    Check(!witness.Matches(100,[](unsigned){return 0u;}), "unresolved celestial identity rejected");
++
++    Cache cache;
++    cache.SetContext(1, 100);
++    Check(!cache.Get().observed, "no observation distinct from empty observation");
++    Check(!cache.Publish(2, 100, {*contact}, false, 10), "late previous load denied");
++    Check(!cache.Publish(1, 101, {*contact}, false, 10), "remote system denied");
++    Check(cache.Publish(1, 100, {*contact}, false, 10), "current system observation accepted");
++    auto revision = cache.Get().revision;
++    Check(cache.Find(revision, 42, 4).has_value(), "selection resolves current copied contact");
++    Check(!cache.Find(revision, 42, 5), "native type participates in identity");
++    Check(cache.Publish(1, 100, {*contact}, false, 20), "same payload refresh accepted");
++    Check(cache.Get().revision == revision, "identical updates do not invalidate selection");
++    Check(cache.Get().observedMilliseconds == 20, "last observation time refreshed");
++    Check(cache.Publish(1, 100, {}, false, 30) && cache.Get().observed && cache.Get().contacts.empty(), "empty current feed replaces old contacts");
++    Check(!cache.Find(revision, 42, 4), "removed contact cannot be selected");
++    cache.Publish(1, 100, {*contact}, false, 40);
++    revision = cache.Get().revision;
++    cache.SetContext(2, 100);
++    Check(!cache.Get().observed && !cache.Find(revision, 42, 4), "same-system save load invalidates cached IDs");
++    Check(!cache.Publish(1, 100, {*contact}, false, 50), "late callback after reset rejected");
++    cache.Publish(2, 100, {*contact}, false, 60);
++    cache.SetContext(3, 101);
++    Check(!cache.Get().observed, "system change invalidates observations");
++    cache.SetContext(4, 100);
++    Check(!cache.Get().observed, "return to old system does not resurrect its snapshot");
++    Check(!cache.Publish(4, 100, {*contact}, false, -1), "negative clock rejected");
++
++    auto second = *contact; second.id = 43; second.label = "Abandoned ship";
++    cache.Publish(4, 100, {*contact, second, *contact}, false, 70);
++    Check(cache.Get().contacts.size() == 2, "duplicate native identity removed");
++    Check(cache.Get().contacts.front().id == 43, "deterministic readable sort");
++    std::vector<Contact> many;
++    for (std::size_t i = 0; i < MaxContacts + 30; ++i) { auto c = *contact; c.id = unsigned(i+1); many.push_back(c); }
++    cache.Publish(4, 100, std::move(many), false, 80);
++    Check(cache.Get().contacts.size() == MaxContacts && cache.Get().truncated, "bounded snapshot flags truncation");
++    cache.SetContext(5, 0);
++    Check(!cache.Publish(5, 0, {*contact}, false, 90), "unknown current system cannot publish");
++    std::cout << checks << " contact cache checks passed\n";
++}
 diff --git a/plugin/test/captain_flight_hold_test.cpp b/plugin/test/captain_flight_hold_test.cpp
 new file mode 100644
 index 0000000..8598c0f
@@ -5543,6 +6976,154 @@ index 0000000..8598c0f
 +	Cadence(); StopAndReplacement(); Pauses(); ChangedContext(); InvalidOrders();
 +	std::printf("%d checks, %d failures\n", checks, failures);
 +	return failures ? 1 : 0;
++}
+diff --git a/plugin/test/captain_patrol_marker_test.cpp b/plugin/test/captain_patrol_marker_test.cpp
+new file mode 100644
+index 0000000..ab5423a
+--- /dev/null
++++ b/plugin/test/captain_patrol_marker_test.cpp
+@@ -0,0 +1,142 @@
++#include "captain_patrol_marker.h"
++
++#include <cstdlib>
++#include <iostream>
++
++namespace
++{
++    unsigned checks = 0;
++    void Check(bool condition, const char* message)
++    {
++        ++checks;
++        if (!condition) {
++            std::cerr << "FAIL: " << message << '\n';
++            std::exit(1);
++        }
++    }
++
++    enum class Type { Static, Reference, Actor, Cell };
++    struct Form
++    {
++        std::uint32_t id{CaptainPatrolMarker::kXMarkerFormID};
++        Type type{Type::Static};
++        bool created{};
++        bool deleted{};
++        mutable unsigned reads{};
++        std::uint32_t GetFormID() const { ++reads; return id; }
++        bool IsCreated() const { ++reads; return created; }
++        bool IsDeleted() const { ++reads; return deleted; }
++    };
++
++    struct Runtime
++    {
++        Form* numeric{};
++        Form* named{};
++        bool current{true};
++        bool changeDuringNumericLookup{};
++        bool changeDuringNameLookup{};
++        bool changeDuringValidation{};
++        unsigned numericCalls{};
++        unsigned nameCalls{};
++        std::uint32_t requestedID{};
++
++        Form* Resolve()
++        {
++            return CaptainPatrolMarker::Resolve<Form>(
++                [this] { return current; },
++                [this](std::uint32_t id) {
++                    ++numericCalls;
++                    requestedID = id;
++                    if (changeDuringNumericLookup) current = false;
++                    return numeric;
++                },
++                [this] {
++                    ++nameCalls;
++                    if (changeDuringNameLookup) current = false;
++                    return named;
++                },
++                [this](const Form* form) {
++                    ++form->reads;
++                    if (changeDuringValidation) current = false;
++                    return form->type == Type::Static;
++                });
++        }
++    };
++}
++
++int main()
++{
++    // Regression: the game has its built-in marker but the separate editor-ID
++    // map has no "XMarker" entry. This was unconditionally rejected in 0.5.12.
++    Form marker;
++    Runtime normal{&marker, nullptr};
++    Check(normal.Resolve() == &marker, "numeric marker works with an absent editor-ID entry");
++    Check(normal.requestedID == 0x0000003B, "request the independently verified built-in form ID");
++    Check(normal.numericCalls == 1 && normal.nameCalls == 0, "valid canonical marker needs no name lookup");
++
++    Form alias{0x0100003B};
++    Runtime shadowedName{&marker, &alias};
++    Check(shadowedName.Resolve() == &marker, "a mod's same-name alias cannot replace the built-in marker");
++    Check(shadowedName.nameCalls == 0, "ignore a shadowed name when canonical lookup succeeds");
++
++    Runtime fallback{nullptr, &marker};
++    Check(fallback.Resolve() == &marker, "a missing numeric entry can use the same canonical named form");
++    Check(fallback.numericCalls == 1 && fallback.nameCalls == 1, "fallback performs both bounded lookups");
++
++    Runtime absent;
++    Check(absent.Resolve() == nullptr, "both lookups missing fails closed");
++    Check(absent.numericCalls == 1 && absent.nameCalls == 1, "missing marker does not trigger a retry loop");
++
++    const Form invalidForms[] = {
++        {0x00000034},                         // XMarkerHeading is a different base
++        {0x0100003B},                         // another plugin's record
++        {0xFF00003B, Type::Static, true},      // runtime-created substitute
++        {0x0000003B, Type::Reference},         // a reference is not a base static
++        {0x0000003B, Type::Actor},
++        {0x0000003B, Type::Cell},
++        {0x0000003B, Type::Static, true},
++        {0x0000003B, Type::Static, false, true}
++    };
++    for (const Form& invalid : invalidForms) {
++        Form bad = invalid;
++        Runtime malformed{&bad, &marker};
++        Check(malformed.Resolve() == nullptr, "invalid numeric record is rejected");
++        Check(malformed.nameCalls == 0, "an invalid numeric record cannot be overridden through the name map");
++        Runtime badFallback{nullptr, &bad};
++        Check(badFallback.Resolve() == nullptr, "fallback retains canonical identity and safety checks");
++        Check(badFallback.nameCalls == 1, "invalid fallback is bounded to one lookup");
++    }
++
++    Runtime unavailable{&marker, &marker};
++    unavailable.current = false;
++    Check(unavailable.Resolve() == nullptr, "wrong runtime or save epoch fails before lookup");
++    Check(unavailable.numericCalls == 0 && unavailable.nameCalls == 0, "invalid context touches no form table");
++
++    marker.reads = 0;
++    Runtime numericLoad{&marker, &marker};
++    numericLoad.changeDuringNumericLookup = true;
++    Check(numericLoad.Resolve() == nullptr, "load during numeric lookup discards the returned pointer");
++    Check(marker.reads == 0 && numericLoad.nameCalls == 0, "discarded numeric result is never inspected or retried");
++
++    Runtime missingOnLoad{nullptr, &marker};
++    missingOnLoad.changeDuringNumericLookup = true;
++    Check(missingOnLoad.Resolve() == nullptr, "load during an empty lookup also aborts");
++    Check(missingOnLoad.nameCalls == 0, "no fallback starts after the save changes");
++
++    marker.reads = 0;
++    Runtime nameLoad{nullptr, &marker};
++    nameLoad.changeDuringNameLookup = true;
++    Check(nameLoad.Resolve() == nullptr, "load during fallback discards that pointer");
++    Check(marker.reads == 0, "discarded named result is never inspected");
++
++    Runtime validationLoad{&marker, nullptr};
++    validationLoad.changeDuringValidation = true;
++    Check(validationLoad.Resolve() == nullptr, "final epoch check prevents returning an obsolete result");
++
++    Runtime laterSession{&marker, nullptr};
++    Check(laterSession.Resolve() == &marker, "a new guarded call resolves again without cached failure");
++    laterSession.numeric = nullptr;
++    Check(laterSession.Resolve() == nullptr, "a previous successful pointer is not cached across calls");
++
++    std::cout << checks << " patrol marker resolution checks passed\n";
 +}
 diff --git a/plugin/test/captain_patrol_test.cpp b/plugin/test/captain_patrol_test.cpp
 new file mode 100644
@@ -6136,10 +7717,10 @@ index 0000000..370f859
 +	std::cout << checks << " undock checks passed\n";
 +}
 diff --git a/plugin/xmake.lua b/plugin/xmake.lua
-index 2b4cd28..82094e0 100644
+index 2b4cd28..17fb11a 100644
 --- a/plugin/xmake.lua
 +++ b/plugin/xmake.lua
-@@ -47,3 +47,36 @@ target("BatteryTest")
+@@ -47,3 +47,48 @@ target("BatteryTest")
      add_files("src/battery.cpp", "test/battery_test.cpp")
      add_includedirs("src")
      add_cxflags("/utf-8")
@@ -6174,5 +7755,17 @@ index 2b4cd28..82094e0 100644
 +target("CaptainPatrolTest")
 +    set_kind("binary")
 +    add_files("test/captain_patrol_test.cpp")
++    add_includedirs("src")
++    add_cxflags("/utf-8")
++
++target("CaptainPatrolMarkerTest")
++    set_kind("binary")
++    add_files("test/captain_patrol_marker_test.cpp")
++    add_includedirs("src")
++    add_cxflags("/utf-8")
++
++target("CaptainContactsTest")
++    set_kind("binary")
++    add_files("test/captain_contacts_test.cpp")
 +    add_includedirs("src")
 +    add_cxflags("/utf-8")

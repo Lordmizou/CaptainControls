@@ -9,7 +9,7 @@
       "title": "Captain Command",
       "blocks": [
         {
-          "note": "LOCAL SHIP NETWORK // CAPTAIN CONTROLS 0.5.12"
+          "note": "LOCAL SHIP NETWORK // CAPTAIN CONTROLS 0.5.13"
         },
         {
           "kv": [
@@ -23,42 +23,42 @@
         {
           "link": "Quests",
           "to": "@cc:quests",
-          "sub": "Mission objectives and tracking"
+          "sub": "Objectives and tracking"
         },
         {
           "link": "Take off",
           "to": "takeoff",
-          "sub": "Ship launch order"
+          "sub": "Launch the home ship"
         },
         {
           "link": "Undock",
           "to": "undock",
-          "sub": "Release from a station or ship"
+          "sub": "Release docking"
         },
         {
           "link": "Patrol",
           "to": "patrol",
-          "sub": "Fly a wide circle near your current position"
+          "sub": "Fly a wide circle"
         },
         {
-          "link": "Interstellar navigation",
+          "link": "Grav jump",
           "to": "ftl",
-          "sub": "Previously recorded systems"
+          "sub": "Recorded star systems"
         },
         {
-          "link": "Cruise navigation",
+          "link": "Cruise",
           "to": "cruise",
-          "sub": "Current-system destinations"
+          "sub": "Current-system travel"
         },
         {
           "link": "System map",
           "to": "@cc:system-map",
-          "sub": "Planet and moon orbit hierarchy"
+          "sub": "Planets and contacts"
         },
         {
           "link": "Engineering",
           "to": "@cc:power-read",
-          "sub": "Reactor, power routing and throttle"
+          "sub": "Power and throttle"
         },
         {
           "note": "Hold Backspace to return to Captain Command."
@@ -181,7 +181,7 @@
           "include": "@cc:patrol-status"
         },
         {
-          "note": "Fly a repeating circle with a 2.5 km radius near your starting position. Start from clear space while aboard your undocked home ship."
+          "note": "Fly a wide, repeating circle near your starting position. Start from clear space while aboard your undocked home ship."
         },
         {
           "link": "Start wide patrol",
