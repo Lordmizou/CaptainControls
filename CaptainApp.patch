@@ -564,7 +564,7 @@ index 13caedd..711c81e 100644
 +		for (const auto& p : CaptainParts(record)) if (p.name == "GRV") return p.power;
 +		return -1;
 +	}
-+	// v0.5.6: distinguish the stock Value wrapper from the validated native actor-value read.
++	// v0.5.7: distinguish the stock Value wrapper from the validated native actor-value read.
 +	static const RE::TESForm* CaptainNamedForm(const char* name, std::uint8_t type)
 +	{
 +		const RE::BSFixedString key{name};
@@ -582,10 +582,10 @@ index 13caedd..711c81e 100644
 +		value = reinterpret_cast<Getter>(kGetValue.address())(nullptr, 0, ship, form);
 +		return std::isfinite(value);
 +	}
-+	static std::string CaptainNegativeIdleGuard()
++	static std::string CaptainTransitionAndFTLGuard()
 +	{
-+		// -1 can mean an unset actor value, not necessarily a live jump. Accept it only
-+		// in the observed stable-flight context and never write/reset an actor value.
++		// Check independent transition state for both zero and negative grav readings.
++		// Never write/reset any actor value or FTL bridge command.
 +		std::uint8_t skip = 0, transition = 0, pending = 0;
 +		const auto base = CaptainBase();
 +		if (!CaptainRead(reinterpret_cast<const void*>(base + 0x5E60B1D), skip) ||
@@ -593,17 +593,17 @@ index 13caedd..711c81e 100644
 +		    !CaptainReadAt(Player(), 0xA9D, pending)) return "Cruise blocked: transition state unavailable.";
 +		if (skip || transition || pending) return "Cruise blocked: loading or movement transition active.";
 +		if (GetModuleHandleW(L"FTLSeamless.dll")) {
-+			// FTL 2.1 / native 0.68 reports bridge protocol 11. The global float is at +0x48
-+			// on this runtime. Refuse unknown versions, nonzero commands, or missing globals.
++			// Protocol 11: 12 -> 13 is cancel/load cleanup ACK; 18 -> 19 is completion ACK.
++			// These terminal receipts can persist; never treat arbitrary nonzero values as idle.
 +			const auto* version = CaptainNamedForm("FTL_SeamlessVersion", 0x0A);
 +			const auto* command = CaptainNamedForm("FTL_SeamlessCmd", 0x0A);
 +			float v = -1.0f, c = -1.0f;
 +			if (!CaptainReadAt(version, 0x48, v) || !CaptainReadAt(command, 0x48, c) || v != 11.0f || !std::isfinite(c)) {
-+				REX::INFO("captain 0.5.6: FTL guard version={} cmd={}", v, c);
++				REX::INFO("captain 0.5.7: FTL guard version={} cmd={}", v, c);
 +				return "Cruise blocked: FTL idle state unavailable.";
 +			}
-+			REX::INFO("captain 0.5.6: FTL guard version={} cmd={}", v, c);
-+			if (c != 0.0f) return "Cruise blocked: FTL bridge command = " + std::to_string(c);
++			REX::INFO("captain 0.5.7: FTL guard version={} cmd={}", v, c);
++			if (c != 0.0f && c != 13.0f && c != 19.0f) return "Cruise blocked: FTL bridge command = " + std::to_string(c);
 +		}
 +		return {};
 +	}
@@ -621,14 +621,14 @@ index 13caedd..711c81e 100644
 +		float initiated = -99.0f, calculating = -99.0f;
 +		const bool initOk = CaptainNativeGravValue(ship, init, initiated);
 +		const bool calcOk = CaptainNativeGravValue(ship, calc, calculating);
-+		REX::INFO("captain 0.5.6: grav state ship={:08X} initiated={} calculation={} valid={}/{}", FormID(ship), initiated, calculating, initOk, calcOk);
++		REX::INFO("captain 0.5.7: grav state ship={:08X} initiated={} calculation={} valid={}/{}", FormID(ship), initiated, calculating, initOk, calcOk);
 +		if (!initOk || !calcOk) return "Cruise blocked: native grav value read unavailable.";
 +		if (initiated != 0.0f && initiated != -1.0f) return "Cruise blocked: grav initiated value = " + std::to_string(initiated);
 +		if (calculating != 0.0f && calculating != -1.0f) return "Cruise blocked: grav calculation value = " + std::to_string(calculating);
++		const auto guard = CaptainTransitionAndFTLGuard();
++		if (!guard.empty()) return guard;
 +		if (initiated == -1.0f || calculating == -1.0f) {
-+			const auto guard = CaptainNegativeIdleGuard();
-+			if (!guard.empty()) return guard;
-+			REX::INFO("captain 0.5.6: experimental negative idle accepted after independent native/transition/FTL checks");
++			REX::INFO("captain 0.5.7: experimental negative idle accepted after independent native/transition/FTL checks");
 +		}
 +		return {};
 +	}
@@ -711,7 +711,7 @@ index 13caedd..711c81e 100644
 +				}
 +			}
 +		}
-+		REX::INFO("captain 0.5.6: power request expectedShip={:08X} component={} before={} delta={} result={}", expectedShip, name, before, delta, message);
++		REX::INFO("captain 0.5.7: power request expectedShip={:08X} component={} before={} delta={} result={}", expectedShip, name, before, delta, message);
 +		auto out = CaptainPowerStatus();
 +		out.push_back(Web::Note(message));
 +		return out;
@@ -730,7 +730,7 @@ index 13caedd..711c81e 100644
 +		auto* ship = CaptainAboard();
 +		const auto idleError = CaptainIdleError(ship);
 +		if (!idleError.empty()) {
-+			REX::INFO("captain 0.5.6: cruise gate ship={:08X} body={:08X} reason={}", ship ? FormID(ship) : 0u, body, idleError);
++			REX::INFO("captain 0.5.7: cruise gate ship={:08X} body={:08X} reason={}", ship ? FormID(ship) : 0u, body, idleError);
 +			return idleError;
 +		}
 +		shipId = FormID(ship); origin = CaptainStar(ship);
@@ -916,7 +916,7 @@ index 13caedd..711c81e 100644
 +		if (!status || status() != 3 || !GetModuleHandleW(L"FTLSeamless.dll")) return "FTL and RemoteGravJump automatic mode must be active.";
 +		const auto idleError = CaptainIdleError(ship);
 +		if (!idleError.empty()) {
-+			REX::INFO("captain 0.5.6: jump gate ship={:08X} reason={}", shipId, idleError);
++			REX::INFO("captain 0.5.7: jump gate ship={:08X} reason={}", shipId, idleError);
 +			return idleError;
 +		}
 +		if (reinterpret_cast<bool (*)()>(REL::ID(1016812).address())()) return "Disengage cruise first.";
@@ -1571,7 +1571,7 @@ index f845d6b..1e47615 100644
 +				g_webDrawnKey.clear();
 +				g_webLinks.clear();
 +				g_sel.page = -1;
-+				Log("captain 0.5.6: default landing page opened (guarded grav state; indexed discovery)");
++				Log("captain 0.5.7: default landing page opened (FTL receipt-aware guard; indexed discovery)");
 +			} else {
 +				Log("captain: default landing page unavailable; showing app grid");
 +			}
