@@ -371,7 +371,7 @@ index 13caedd..711c81e 100644
  namespace
  {
  	constexpr REL::ID kGetValue{ 118329 };
-@@ -753,6 +769,532 @@ namespace Stats
+@@ -753,6 +769,578 @@ namespace Stats
  		return out;
  	}
  
@@ -564,7 +564,49 @@ index 13caedd..711c81e 100644
 +		for (const auto& p : CaptainParts(record)) if (p.name == "GRV") return p.power;
 +		return -1;
 +	}
-+	// v0.5.4: preserve all original gates and report the first failed check.
++	// v0.5.6: distinguish the stock Value wrapper from the validated native actor-value read.
++	static const RE::TESForm* CaptainNamedForm(const char* name, std::uint8_t type)
++	{
++		const RE::BSFixedString key{name};
++		using Lookup = RE::TESForm* (*)(const RE::BSFixedString*);
++		const auto* form = reinterpret_cast<Lookup>(REL::ID(47403).address())(&key);
++		std::uint8_t actual = 0;
++		return CaptainReadAt(form, 0x2E, actual) && actual == type ? form : nullptr;
++	}
++	static bool CaptainNativeGravValue(void* ship, const RE::TESForm* form, float& value)
++	{
++		// Same native signature used by our original CaptainControls build and stock phone.
++		// Refuse a different executable binding rather than calling an unverified address.
++		if (!ship || !form || kGetValue.address() != CaptainBase() + 0x2073730) return false;
++		using Getter = float (*)(void*, std::uint32_t, void*, const void*);
++		value = reinterpret_cast<Getter>(kGetValue.address())(nullptr, 0, ship, form);
++		return std::isfinite(value);
++	}
++	static std::string CaptainNegativeIdleGuard()
++	{
++		// -1 can mean an unset actor value, not necessarily a live jump. Accept it only
++		// in the observed stable-flight context and never write/reset an actor value.
++		std::uint8_t skip = 0, transition = 0, pending = 0;
++		const auto base = CaptainBase();
++		if (!CaptainRead(reinterpret_cast<const void*>(base + 0x5E60B1D), skip) ||
++		    !CaptainRead(reinterpret_cast<const void*>(base + 0x5E60AFA), transition) ||
++		    !CaptainReadAt(Player(), 0xA9D, pending)) return "Cruise blocked: transition state unavailable.";
++		if (skip || transition || pending) return "Cruise blocked: loading or movement transition active.";
++		if (GetModuleHandleW(L"FTLSeamless.dll")) {
++			// FTL 2.1 / native 0.68 reports bridge protocol 11. The global float is at +0x48
++			// on this runtime. Refuse unknown versions, nonzero commands, or missing globals.
++			const auto* version = CaptainNamedForm("FTL_SeamlessVersion", 0x0A);
++			const auto* command = CaptainNamedForm("FTL_SeamlessCmd", 0x0A);
++			float v = -1.0f, c = -1.0f;
++			if (!CaptainReadAt(version, 0x48, v) || !CaptainReadAt(command, 0x48, c) || v != 11.0f || !std::isfinite(c)) {
++				REX::INFO("captain 0.5.6: FTL guard version={} cmd={}", v, c);
++				return "Cruise blocked: FTL idle state unavailable.";
++			}
++			REX::INFO("captain 0.5.6: FTL guard version={} cmd={}", v, c);
++			if (c != 0.0f) return "Cruise blocked: FTL bridge command = " + std::to_string(c);
++		}
++		return {};
++	}
 +	static std::string CaptainIdleError(void* ship)
 +	{
 +		if (!ship) return "Home ship not detected in space.";
@@ -572,15 +614,22 @@ index 13caedd..711c81e 100644
 +			return "Cruise blocked: native ship check 119909 is true.";
 +		if (reinterpret_cast<bool (*)(void*)>(REL::ID(120230).address())(ship))
 +			return "Cruise blocked: native ship check 120230 is true.";
-+		const RE::BSFixedString calcName{ "SpaceshipGravJumpCalculation" };
-+		using Lookup = RE::TESForm* (*)(const RE::BSFixedString*);
-+		const auto* calc = reinterpret_cast<Lookup>(REL::ID(47403).address())(&calcName);
-+		if (!calc || At<std::uint8_t>(calc, 0x2E) != 0x6D)
-+			return "Cruise blocked: grav calculation actor value unavailable.";
-+		const auto initiated = Value(ship, 0x0000821D);
-+		if (initiated != 0.0f) return "Cruise blocked: grav initiated value = " + std::to_string(initiated);
-+		const auto calculating = Value(ship, calc->GetFormID());
-+		if (calculating != 0.0f) return "Cruise blocked: grav calculation value = " + std::to_string(calculating);
++		const auto* init = CaptainNamedForm("SpaceshipGravJumpInitiated", 0x6D);
++		const auto* calc = CaptainNamedForm("SpaceshipGravJumpCalculation", 0x6D);
++		if (!init || init->GetFormID() != 0x0000821D || !calc)
++			return "Cruise blocked: grav actor value record unavailable.";
++		float initiated = -99.0f, calculating = -99.0f;
++		const bool initOk = CaptainNativeGravValue(ship, init, initiated);
++		const bool calcOk = CaptainNativeGravValue(ship, calc, calculating);
++		REX::INFO("captain 0.5.6: grav state ship={:08X} initiated={} calculation={} valid={}/{}", FormID(ship), initiated, calculating, initOk, calcOk);
++		if (!initOk || !calcOk) return "Cruise blocked: native grav value read unavailable.";
++		if (initiated != 0.0f && initiated != -1.0f) return "Cruise blocked: grav initiated value = " + std::to_string(initiated);
++		if (calculating != 0.0f && calculating != -1.0f) return "Cruise blocked: grav calculation value = " + std::to_string(calculating);
++		if (initiated == -1.0f || calculating == -1.0f) {
++			const auto guard = CaptainNegativeIdleGuard();
++			if (!guard.empty()) return guard;
++			REX::INFO("captain 0.5.6: experimental negative idle accepted after independent native/transition/FTL checks");
++		}
 +		return {};
 +	}
 +	static bool CaptainIdle(void* ship)
@@ -662,7 +711,7 @@ index 13caedd..711c81e 100644
 +				}
 +			}
 +		}
-+		REX::INFO("captain 0.5.5: power request expectedShip={:08X} component={} before={} delta={} result={}", expectedShip, name, before, delta, message);
++		REX::INFO("captain 0.5.6: power request expectedShip={:08X} component={} before={} delta={} result={}", expectedShip, name, before, delta, message);
 +		auto out = CaptainPowerStatus();
 +		out.push_back(Web::Note(message));
 +		return out;
@@ -681,7 +730,7 @@ index 13caedd..711c81e 100644
 +		auto* ship = CaptainAboard();
 +		const auto idleError = CaptainIdleError(ship);
 +		if (!idleError.empty()) {
-+			REX::INFO("captain 0.5.5: cruise gate ship={:08X} body={:08X} reason={}", ship ? FormID(ship) : 0u, body, idleError);
++			REX::INFO("captain 0.5.6: cruise gate ship={:08X} body={:08X} reason={}", ship ? FormID(ship) : 0u, body, idleError);
 +			return idleError;
 +		}
 +		shipId = FormID(ship); origin = CaptainStar(ship);
@@ -865,14 +914,11 @@ index 13caedd..711c81e 100644
 +		using Status = std::uint32_t (*)();
 +		const auto status = rgj ? reinterpret_cast<Status>(GetProcAddress(rgj, "RGJ_GetStatus")) : nullptr;
 +		if (!status || status() != 3 || !GetModuleHandleW(L"FTLSeamless.dll")) return "FTL and RemoteGravJump automatic mode must be active.";
-+		const auto initiated = Value(ship, 0x0000821D);
-+		// ID 47403 accepts a BSFixedString reference, NOT a const char*.
-+		const RE::BSFixedString calcName{ "SpaceshipGravJumpCalculation" };
-+		using Lookup = RE::TESForm* (*)(const RE::BSFixedString*);
-+		const auto* calc = reinterpret_cast<Lookup>(REL::ID(47403).address())(&calcName);
-+		if (!calc || At<std::uint8_t>(calc, 0x2E) != 0x6D || !std::isfinite(initiated) || initiated != 0.0f) return "Jump state unavailable or active.";
-+		const auto calculating = Value(ship, calc->GetFormID());
-+		if (!std::isfinite(calculating) || calculating != 0.0f) return "Grav calculation is not idle.";
++		const auto idleError = CaptainIdleError(ship);
++		if (!idleError.empty()) {
++			REX::INFO("captain 0.5.6: jump gate ship={:08X} reason={}", shipId, idleError);
++			return idleError;
++		}
 +		if (reinterpret_cast<bool (*)()>(REL::ID(1016812).address())()) return "Disengage cruise first.";
 +		if (CaptainGravPower(ship) < 1) return "Grav drive is not powered or power data unavailable.";
 +		if (!(JumpRange(ship) >= (CaptainStarterPair(origin,dest)?5.0f:CaptainJumpDistance(origin,dest))) || !(Value(ship, kAvGravJumpFuel) > 0.0f)) return "Insufficient verified jump range or fuel capacity.";
@@ -1525,7 +1571,7 @@ index f845d6b..1e47615 100644
 +				g_webDrawnKey.clear();
 +				g_webLinks.clear();
 +				g_sel.page = -1;
-+				Log("captain 0.5.3: default landing page opened (indexed discovery; visit polling disabled)");
++				Log("captain 0.5.6: default landing page opened (guarded grav state; indexed discovery)");
 +			} else {
 +				Log("captain: default landing page unavailable; showing app grid");
 +			}
