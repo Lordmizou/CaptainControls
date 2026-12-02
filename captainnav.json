@@ -9,7 +9,7 @@
       "title": "Captain Command",
       "blocks": [
         {
-          "note": "LOCAL SHIP NETWORK // CAPTAIN CONTROLS 0.5.9"
+          "note": "LOCAL SHIP NETWORK // CAPTAIN CONTROLS 0.5.10"
         },
         {
           "kv": [
@@ -23,7 +23,7 @@
         {
           "link": "Take off",
           "to": "takeoff",
-          "sub": "Experimental launch order"
+          "sub": "Ship launch order"
         },
         {
           "link": "Interstellar navigation",
@@ -75,12 +75,12 @@
       "title": "Take off",
       "blocks": [
         {
-          "note": "Confirm only aboard your landed home ship, when normal takeoff is available. Experimental debug-command route; fuel and quest restrictions not verified."
+          "note": "Confirm aboard your landed home ship when normal takeoff is available. The phone closes before launch; ship state is checked afterward."
         },
         {
           "link": "Confirm takeoff",
           "to": "@cc:takeoff-go",
-          "sub": "Close phone and request launch"
+          "sub": "Close phone and request ship takeoff"
         },
         {
           "link": "Cancel",
@@ -95,27 +95,27 @@
           "note": "Select requested forward velocity. Experimental; not measured speed. Only in normal space flight, not cruise or grav jump."
         },
         {
-          "link": "0% \u2014 Stop request",
+          "link": "0% — Stop request",
           "to": "@cc:throttle-go:0",
           "sub": "Close phone and request velocity"
         },
         {
-          "link": "25% \u2014 Quarter ahead",
+          "link": "25% — Quarter ahead",
           "to": "@cc:throttle-go:25",
           "sub": "Close phone and request velocity"
         },
         {
-          "link": "50% \u2014 Half ahead",
+          "link": "50% — Half ahead",
           "to": "@cc:throttle-go:50",
           "sub": "Close phone and request velocity"
         },
         {
-          "link": "75% \u2014 Three quarters",
+          "link": "75% — Three quarters",
           "to": "@cc:throttle-go:75",
           "sub": "Close phone and request velocity"
         },
         {
-          "link": "100% \u2014 Full ahead",
+          "link": "100% — Full ahead",
           "to": "@cc:throttle-go:100",
           "sub": "Close phone and request velocity"
         },
