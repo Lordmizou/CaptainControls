@@ -1,40 +1,88 @@
-# Build one MO2 overlay from the exact StarPhone source snapshot. Run on Windows.
+# Build a fresh Captain Controls overlay from the pinned StarPhone source snapshot.
 $ErrorActionPreference = 'Stop'
 $root = $PSScriptRoot
+$captainVersion = '0.5.14'
 $commit = 'e9bd27f24543848160e1a718e527a834a78068b3'
+$patchPath = Join-Path $root 'CaptainApp.patch'
+$menuPath = Join-Path $root 'captainnav.json'
+$expectedCaption = 'LOCAL SHIP NETWORK // CAPTAIN CONTROLS ' + $captainVersion
+$expectedDiagnostic = 'captain ' + $captainVersion + ': default landing page opened (flight controls and quests)'
+
 function Run([string]$exe, [string[]]$arguments) {
     & $exe @arguments
     if ($LASTEXITCODE -ne 0) { throw "$exe failed ($LASTEXITCODE). See output above." }
 }
-foreach ($tool in @('git','xmake')) {
-    if (-not (Get-Command $tool -ErrorAction SilentlyContinue)) { throw "Missing $tool. Install Git for Windows and xmake; Visual Studio 2022 Build Tools with Desktop development with C++ / Windows SDK is also required." }
+
+# Reject an incomplete update before doing the expensive native build.
+$patchText = [System.IO.File]::ReadAllText($patchPath)
+$menu = [System.IO.File]::ReadAllText($menuPath) | ConvertFrom-Json
+if (($menu.id -ne 'captainnav') -or (@($menu.pages.home.blocks.note) -notcontains $expectedCaption)) {
+    throw "captainnav.json is not the Captain Controls $captainVersion menu. Update the root menu file together with CaptainApp.patch."
 }
-# Use a unique build directory instead of changing any existing StarPhone checkout.
+if (-not $patchText.Contains($expectedDiagnostic)) {
+    throw "CaptainApp.patch is not the Captain Controls $captainVersion patch. Update the repository root file."
+}
+
+foreach ($tool in @('git', 'xmake')) {
+    if (-not (Get-Command $tool -ErrorAction SilentlyContinue)) {
+        throw "Missing $tool. Install Git for Windows and xmake, plus Visual Studio C++ Build Tools and a Windows SDK."
+    }
+}
+
+$sourceCommit = $env:GITHUB_SHA
+if (-not $sourceCommit) { $sourceCommit = 'local-build' }
+$patchHash = (Get-FileHash -LiteralPath $patchPath -Algorithm SHA256).Hash.ToLowerInvariant()
+$menuHash = (Get-FileHash -LiteralPath $menuPath -Algorithm SHA256).Hash.ToLowerInvariant()
+Write-Host "Building Captain Controls $captainVersion from repository commit $sourceCommit"
+Write-Host "CaptainApp.patch SHA-256: $patchHash"
+Write-Host "captainnav.json SHA-256: $menuHash"
+
 $work = Join-Path ([System.IO.Path]::GetTempPath()) ('CaptainApp-' + [guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Path $work | Out-Null
 $src = Join-Path $work 'starfield-phone'
-Run 'git' @('clone','https://github.com/Stevenzsc/starfield-phone.git',$src)
+Run 'git' @('clone', 'https://github.com/Stevenzsc/starfield-phone.git', $src)
 Push-Location $src
 try {
-    Run 'git' @('checkout','--detach',$commit)
-    Run 'git' @('submodule','update','--init','--recursive')
-    Run 'git' @('apply','--check',(Join-Path $root 'CaptainApp.patch'))
-    Run 'git' @('apply',(Join-Path $root 'CaptainApp.patch'))
+    Run 'git' @('checkout', '--detach', $commit)
+    Run 'git' @('submodule', 'update', '--init', '--recursive')
+    Run 'git' @('apply', '--check', $patchPath)
+    Run 'git' @('apply', $patchPath)
     Push-Location 'plugin'
     try {
-        Run 'xmake' @('config','-y','--mode=releasedbg','--toolchain=msvc')
-        Run 'xmake' @('build','-y','PhoneTest')
+        Run 'xmake' @('config', '-y', '--mode=releasedbg', '--toolchain=msvc')
+        foreach ($testTarget in @('CaptainGravStateTest', 'CaptainContactTravelTest')) {
+            Run 'xmake' @('build', '-y', $testTarget)
+            Run 'xmake' @('run', $testTarget)
+        }
+        Run 'xmake' @('build', '-y', 'PhoneTest')
     } finally { Pop-Location }
     $dll = @(Get-ChildItem (Join-Path $src 'plugin/build') -Filter 'PhoneTest.dll' -Recurse -File)
     if ($dll.Count -ne 1) { throw "Expected one freshly built PhoneTest.dll, found $($dll.Count)." }
+    $dllText = [System.Text.Encoding]::ASCII.GetString([System.IO.File]::ReadAllBytes($dll[0].FullName))
+    if (-not $dllText.Contains($expectedDiagnostic)) {
+        throw "The compiled PhoneTest.dll does not contain the expected Captain Controls $captainVersion diagnostic. Refusing to package it."
+    }
+
     $stage = Join-Path $work 'MO2'
     $plugins = Join-Path $stage 'SFSE/Plugins'
     $web = Join-Path $plugins 'PhoneTest/web'
     New-Item -ItemType Directory -Force $web | Out-Null
-    Copy-Item $dll[0].FullName (Join-Path $plugins 'PhoneTest.dll')
-    Copy-Item (Join-Path $root 'captainnav.json') (Join-Path $web 'captainnav.json')
+    Copy-Item -LiteralPath $dll[0].FullName -Destination (Join-Path $plugins 'PhoneTest.dll')
+    Copy-Item -LiteralPath $menuPath -Destination (Join-Path $web 'captainnav.json')
+    $manifest = [ordered]@{
+        captain_version = $captainVersion
+        repository_commit = $sourceCommit
+        starphone_source_commit = $commit
+        built_utc = [DateTime]::UtcNow.ToString('o')
+        patch_sha256 = $patchHash
+        menu_sha256 = $menuHash
+        dll_sha256 = (Get-FileHash -LiteralPath $dll[0].FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+    }
+    $manifest | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $stage 'CAPTAIN_BUILD.json') -Encoding utf8
+
+    # Keep the existing workflow's output path. CAPTAIN_BUILD.json records the actual version.
     $archive = Join-Path $root 'CaptainControls_v0.2_MO2.zip'
     Compress-Archive -Path (Join-Path $stage '*') -DestinationPath $archive -Force
-    Write-Host "Built: $archive" -ForegroundColor Green
-    Write-Host 'Install as a single MO2 overlay below StarPhone; leave RemoteGravJump v0.3 enabled. Disable old CaptainControls and preview.'
+    Write-Host "Built and version-checked Captain Controls $captainVersion`: $archive" -ForegroundColor Green
+    Write-Host 'Install as one MO2 overlay below StarPhone. Disable older Captain Controls overlays; keep StarPhone enabled.'
 } finally { Pop-Location }
