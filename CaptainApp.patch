@@ -156,19 +156,24 @@ diff --git a/plugin/src/main.cpp b/plugin/src/main.cpp
 index 376e2bd..dcbb176 100644
 --- a/plugin/src/main.cpp
 +++ b/plugin/src/main.cpp
-@@ -342,6 +342,11 @@ namespace
+@@ -342,6 +342,16 @@ namespace
  	std::array<bool, 6>                g_navDown{};
  	constexpr std::size_t              kStepPhotoMode = 99;  // Step::binding value: open the game's photo mode
  	constexpr std::size_t              kStepAcceptMission = 98;  // Step::binding value: accept g_acceptQuest
 +	constexpr std::size_t              kStepCaptainJump = 97;
 +	constexpr std::size_t              kStepCaptainCruise = 96;
++	constexpr std::size_t              kStepCaptainTakeoff = 95;
++	std::uint32_t g_captainTakeoffShip = 0;
++	constexpr std::size_t kStepCaptainThrottle = 94;
++	std::uint32_t g_captainThrottleShip = 0, g_captainThrottleStar = 0;
++	int g_captainThrottlePercent = -1;
 +	int g_captainCruiseTry = 0;
 +	bool g_captainCourseSent = false;
 +	std::uint32_t                      g_captainDest = 0, g_captainShip = 0, g_captainOrigin = 0;
  	std::uint32_t                      g_acceptQuest = 0;
  	std::uint32_t                      g_acceptWatch = 0;  // accepted remotely: track it once its objectives show
  	std::chrono::steady_clock::time_point g_acceptUntil{};
-@@ -679,7 +684,7 @@ namespace
+@@ -679,7 +689,7 @@ namespace
  
  	bool g_padNavHold = false;  // controller buttons used to open / close are still held
  
@@ -177,10 +182,35 @@ index 376e2bd..dcbb176 100644
  
  	constexpr float kMusicDuck = 0.10f;  // music volume factor during dialogue
  
-@@ -747,6 +752,50 @@ namespace
+@@ -747,6 +757,75 @@ namespace
  	// SolNet live pages: "@news", "@story:<quest form ID hex>", "@here", "@ship", "@me"
  	std::vector<Web::Block> LivePage(const std::string& a_id)
  	{
++		if (a_id == "@cc:takeoff-go") {
++			if (!Ui::TakeCaptainCommand(a_id) || GameMenuOpen() || !g_steps.empty()) return {Web::Paragraph("No fresh takeoff order or another action is active."),Web::Link("Back to Captain", "home")};
++			std::uint32_t ship = 0;
++			const auto error = Stats::CaptainCheckTakeoff(ship);
++			if (!error.empty()) return {Web::Paragraph(error),Web::Link("Back to Captain", "home")};
++			if (!Perform(kBindings[1])) return {Web::Paragraph("Phone close refused; takeoff cancelled."),Web::Link("Back to Captain", "home")};
++			g_captainTakeoffShip=ship;
++			g_steps.push_back({std::chrono::steady_clock::now()+std::chrono::milliseconds(2500),kStepCaptainTakeoff});
++			REX::INFO("captain 0.5.8: takeoff queued ship={:08X}",ship);
++			return {Web::Paragraph("Takeoff request queued.")};
++		}
++		if (a_id.rfind("@cc:throttle-go:",0)==0) {
++			if (!Ui::TakeCaptainCommand(a_id) || GameMenuOpen() || !g_steps.empty()) return {Web::Paragraph("No fresh throttle order or another action is active."),Web::Link("Back to throttle", "throttle")};
++			int percent=-1;
++			for (int v : {0,25,50,75,100}) if (a_id=="@cc:throttle-go:"+std::to_string(v)) percent=v;
++			if (percent<0) return {Web::Paragraph("Invalid throttle order.")};
++			std::uint32_t ship=0, star=0;
++			const auto error=Stats::CaptainCheckThrottle(ship,star);
++			if (!error.empty()) return {Web::Paragraph(error),Web::Link("Back to throttle", "throttle")};
++			if (!Perform(kBindings[1])) return {Web::Paragraph("Phone close refused; throttle cancelled.")};
++			g_captainThrottleShip=ship; g_captainThrottleStar=star; g_captainThrottlePercent=percent;
++			g_steps.push_back({std::chrono::steady_clock::now()+std::chrono::milliseconds(2500),kStepCaptainThrottle});
++			REX::INFO("captain 0.5.9: throttle queued ship={:08X} target={}pct",ship,percent);
++			return {Web::Paragraph("Throttle request queued.")};
++		}
 +		if (a_id == "@cc:ftl-list") return Stats::CaptainFtlList();
 +		if (a_id == "@cc:cruise-list" || a_id == "@cc:system-map") {
 +			if (GameMenuOpen()) return {Web::Paragraph("Close the game menu and retry.")};
@@ -228,7 +258,7 @@ index 376e2bd..dcbb176 100644
  		if (a_id == "@ssnn") return Stats::News({});
  		if (a_id.rfind("@ssnnlist:", 0) == 0) return Stats::News(a_id.substr(10));
  		if (a_id.rfind("@ssnn:", 0) == 0) return Stats::NewsStory(std::uint32_t(std::strtoul(a_id.c_str() + 6, nullptr, 16)));
-@@ -918,11 +967,33 @@ namespace
+@@ -918,11 +997,33 @@ namespace
  			g_padNavHold = false;
  		}
  
@@ -264,7 +294,7 @@ index 376e2bd..dcbb176 100644
  			};
  			for (std::size_t i = 0; i < std::size(nav); ++i) {
  				if (KeyEdge(nav[i].first, g_navDown[i]) && !menu) {
-@@ -930,20 +1001,7 @@ namespace
+@@ -930,20 +1031,7 @@ namespace
  					Navigate(nav[i].second);
  				}
  			}
@@ -286,12 +316,23 @@ index 376e2bd..dcbb176 100644
  			if (!g_padNavHold) {
  				constexpr std::pair<std::uint32_t, Ui::Key> padNav[] = {
  					{ Gamepad::kUp, Ui::Key::kUp }, { Gamepad::kDown, Ui::Key::kDown }, { Gamepad::kLeft, Ui::Key::kLeft },
-@@ -1027,7 +1085,25 @@ namespace
+@@ -1027,7 +1115,36 @@ namespace
  		if (!g_steps.empty() && std::chrono::steady_clock::now() >= g_steps.front().at) {
  			const auto b = g_steps.front().binding;
  			g_steps.pop_front();
 -			if (b == kStepPhotoMode) {
-+			if (b == kStepCaptainJump) {
++			if (b == kStepCaptainTakeoff) {
++				const auto ship=g_captainTakeoffShip;
++				g_captainTakeoffShip=0;
++				const auto error = (!ship || g_open || GameMenuOpen()) ? std::string("Phone or game menu is open; takeoff cancelled.") : Stats::CaptainExecuteTakeoff(ship);
++				if (!error.empty()) { REX::INFO("captain 0.5.8: takeoff refused: {}",error); Stats::HudNotify(error); }
++			} else if (b == kStepCaptainThrottle) {
++				const auto ship=g_captainThrottleShip, star=g_captainThrottleStar;
++				const auto percent=g_captainThrottlePercent;
++				g_captainThrottleShip=g_captainThrottleStar=0; g_captainThrottlePercent=-1;
++				const auto error=(!ship || !star || g_open || GameMenuOpen()) ? std::string("Phone or game menu is open; throttle cancelled.") : Stats::CaptainExecuteThrottle(ship,star,percent);
++				if (!error.empty()) { REX::INFO("captain 0.5.9: throttle refused: {}",error); Stats::HudNotify(error); }
++			} else if (b == kStepCaptainJump) {
 +				const auto dest = g_captainDest, ship = g_captainShip, origin = g_captainOrigin;
 +				g_captainDest = g_captainShip = g_captainOrigin = 0;
 +				const auto error = (!dest || g_open || GameMenuOpen()) ? std::string("Phone or game menu is open; jump cancelled.") : Stats::CaptainExecuteJump(dest, ship, origin);
@@ -313,7 +354,7 @@ index 376e2bd..dcbb176 100644
  				OpenPhotoMode();
  			} else if (b == kStepAcceptMission) {
  				if (Quests::AcceptMission(g_acceptQuest)) {
-@@ -1124,13 +1200,13 @@ namespace
+@@ -1124,13 +1241,13 @@ namespace
  			}
  			for (const auto& id : ids) {
  				auto [it, added] = nextWeb.try_emplace(id, now);
@@ -329,7 +370,7 @@ index 376e2bd..dcbb176 100644
  				                  id.rfind("@list:", 0) == 0 || id.rfind("@unlist:", 0) == 0 || id.rfind("@paybounty:", 0) == 0;
  				// pages that hand out pay tokens keep them for a while
  				const bool order = id.rfind("@buy:", 0) == 0 || id.rfind("@sellitem:", 0) == 0 || id == "@bounty" || id == "@sell" || id.rfind("@sell:", 0) == 0;
-@@ -1256,6 +1332,7 @@ namespace
+@@ -1256,6 +1373,7 @@ namespace
  			if (gameHours >= 0 && hours > gameHours && hours - gameHours < 0.05) Battery::Standby(hours - gameHours, Ui::GetSettings().battery);
  			gameHours = hours;
  			Stats::BankTick(silent);  // SolNet bank ledger
@@ -371,7 +412,7 @@ index 13caedd..711c81e 100644
  namespace
  {
  	constexpr REL::ID kGetValue{ 118329 };
-@@ -753,6 +769,578 @@ namespace Stats
+@@ -753,6 +769,643 @@ namespace Stats
  		return out;
  	}
  
@@ -632,6 +673,43 @@ index 13caedd..711c81e 100644
 +		}
 +		return {};
 +	}
++	// Experimental takeoff is separate from the existing space-only controls.
++	// IsInSpace is confirmed by FTL 0.68's address log for this exact executable.
++	std::string CaptainCheckTakeoff(std::uint32_t& shipId)
++	{
++		shipId=0;
++		if (!CaptainRuntime() || REL::ID(63482).address()!=CaptainBase()+0xB58D50 || kGetSpaceship.address()!=CaptainBase()+0x2116840) return "Takeoff: runtime binding unavailable.";
++		auto* p=Player();
++		if (!p || !At<void*>(p,0xB0)) return "Takeoff: player cell unavailable.";
++		using ShipFn=void* (*)(void*,bool);
++		auto* ship=reinterpret_cast<ShipFn>(kGetSpaceship.address())(p,true);
++		if (!ship) return "Takeoff: board your home ship first.";
++		HomeShip home;
++		if (home.ref!=ship) return "Takeoff: not aboard home ship.";
++		std::uint8_t type=0;
++		const void* cell=nullptr;
++		if (!CaptainReadAt(ship,0x2E,type) || type!=0x4A || !CaptainReadAt(ship,0xB0,cell) || !cell) return "Takeoff: ship state unavailable.";
++		const auto* galaxy=RE::TESForm::LookupByID(0x00018343);
++		if (!galaxy || cell==galaxy || reinterpret_cast<bool (*)(void*)>(REL::ID(63482).address())(ship)) return "Takeoff: ship already in space or state unavailable.";
++		// These checks do not prove that the ship is landed or that fuel mods allow takeoff.
++		const auto guard=CaptainTransitionAndFTLGuard();
++		if (!guard.empty()) return "Takeoff: "+guard;
++		shipId=FormID(ship);
++		return shipId ? std::string{} : std::string("Takeoff: ship identity unavailable.");
++	}
++	std::string CaptainExecuteTakeoff(std::uint32_t expectedShip)
++	{
++		std::uint32_t ship=0;
++		const auto error=CaptainCheckTakeoff(ship);
++		if (!error.empty()) return error;
++		if (ship!=expectedShip) return "Takeoff: ship changed; order cancelled.";
++		// Built-in debug console command. No forced fuel/controls/actor-value changes.
++		// Console returns void: dispatch is not confirmation of successful takeoff.
++		REX::INFO("captain 0.5.8: TAKEOFF dispatch ship={:08X}",ship);
++		Console("TakeOffToSpace");
++		REX::INFO("captain 0.5.8: TAKEOFF console returned; arrival not verified");
++		return {};
++	}
 +	static bool CaptainIdle(void* ship)
 +	{
 +		return CaptainIdleError(ship).empty();
@@ -652,6 +730,33 @@ index 13caedd..711c81e 100644
 +		std::ofstream out(captainVisitDir/L"captain_visits.tsv",std::ios::app);
 +		if(out) out<<hex<<'\t'<<name<<'\n';
 +		REX::INFO("captain: visited system {:08X} {} persisted={}",star,name,bool(out));
++	}
++	// Experimental Papyrus command route, not a native memory write or HUD throttle readback.
++	std::string CaptainCheckThrottle(std::uint32_t& shipId, std::uint32_t& star)
++	{
++		shipId=star=0;
++		auto* ship=CaptainAboard();
++		const auto idle=CaptainIdleError(ship);
++		if (!idle.empty()) return "Throttle: "+idle;
++		if (reinterpret_cast<bool (*)()>(REL::ID(1016812).address())()) return "Throttle: stop cruise first.";
++		shipId=FormID(ship); star=CaptainStar(ship);
++		return shipId && star ? std::string{} : std::string("Throttle: ship or system unavailable.");
++	}
++	std::string CaptainExecuteThrottle(std::uint32_t expectedShip,std::uint32_t expectedStar,int percent)
++	{
++		std::uint32_t ship=0,star=0;
++		const auto error=CaptainCheckThrottle(ship,star);
++		if (!error.empty()) return error;
++		if (ship!=expectedShip || star!=expectedStar) return "Throttle: ship or system changed.";
++		const char* fraction=nullptr;
++		switch(percent) { case 0:fraction="0.0";break; case 25:fraction="0.25";break; case 50:fraction="0.5";break; case 75:fraction="0.75";break; case 100:fraction="1.0";break; default:return "Invalid throttle order."; }
++		char command[128]{};
++		std::snprintf(command,sizeof(command),"%08X.cf \"SpaceshipReference.SetForwardVelocity\" %s",ship,fraction);
++		REX::INFO("captain 0.5.9: THROTTLE dispatch {}",command);
++		Console(command);
++		REX::INFO("captain 0.5.9: THROTTLE console returned; velocity not verified");
++		Stats::HudNotify("Throttle request sent; actual speed not verified.");
++		return {};
 +	}
 +	static int CaptainReserve(CaptainRecord& record)
 +	{
@@ -676,6 +781,7 @@ index 13caedd..711c81e 100644
 +		}
 +		if (parts.empty()) out.push_back(Web::Note("Power data unavailable."));
 +		out.push_back(Web::Note("Release power before adding if reserve is empty. Nominal component limits."));
++		out.push_back(Web::Link("Throttle", "throttle", "Experimental forward velocity order"));
 +		return out;
 +	}
 +	std::vector<Web::Block> CaptainAdjustPower(const std::string& id)
@@ -954,10 +1060,14 @@ diff --git a/plugin/src/stats.h b/plugin/src/stats.h
 index 419b596..465beba 100644
 --- a/plugin/src/stats.h
 +++ b/plugin/src/stats.h
-@@ -18,6 +18,16 @@ namespace Stats
+@@ -18,6 +18,20 @@ namespace Stats
  	std::vector<Ui::InfoRow> Character();
  	std::vector<Ui::InfoRow> Ship();
  	std::vector<Ui::InfoRow> Location();
++	std::string CaptainCheckTakeoff(std::uint32_t& shipId);
++	std::string CaptainExecuteTakeoff(std::uint32_t expectedShip);
++	std::string CaptainCheckThrottle(std::uint32_t& shipId,std::uint32_t& star);
++	std::string CaptainExecuteThrottle(std::uint32_t expectedShip,std::uint32_t expectedStar,int percent);
 +	std::vector<Web::Block> CaptainPowerStatus();
 +	std::vector<Web::Block> CaptainAdjustPower(const std::string& id);
 +	std::string CaptainCheckCruise(std::uint32_t body, std::uint32_t& shipId, std::uint32_t& origin);
@@ -1236,7 +1346,7 @@ index f845d6b..1e47615 100644
  		// the selection from the last layout of this page: a slider takes Left / Right
  		const bool  onSlider = g_webDrawnKey == key && cur.sel >= 0 && cur.sel < int(g_webLinks.size()) && g_webLinks[std::size_t(cur.sel)].slider;
 -		const int   bottom = onSlider ? Prompts(c, { { "←→", Tr("调整数量") }, { "Enter", Tr("确认") }, { Tr("退格"), Tr("返回") } }) :
-+		const int   bottom = mapPage ? Prompts(c, { { "↑↓", "Family" }, { "←→", "Planet" }, { "Enter", "Cruise" }, { Tr("退格"), Tr("返回") } }) : powerPage ? Prompts(c, { { "↑↓", "Select" }, { "←→", "- / +" }, { "Enter", "Refresh" }, { Tr("退格"), Tr("返回") } }) : local && !onSlider ? Prompts(c, { { "Enter", Tr("打开") }, { Tr("退格"), Tr("返回") } }) : onSlider ? Prompts(c, { { "←→", Tr("调整数量") }, { "Enter", Tr("确认") }, { Tr("退格"), Tr("返回") } }) :
++		const int   bottom = mapPage ? Prompts(c, { { "↑↓", "Family" }, { "←→", "Planet" }, { "Enter", "Cruise" }, { Tr("退格"), Tr("返回") } }) : powerPage ? Prompts(c, { { "↑↓", "Select" }, { "←→", "- / +" }, { "Enter", "Open / refresh" }, { Tr("退格"), Tr("返回") } }) : local && !onSlider ? Prompts(c, { { "Enter", Tr("打开") }, { Tr("退格"), Tr("返回") } }) : onSlider ? Prompts(c, { { "←→", Tr("调整数量") }, { "Enter", Tr("确认") }, { Tr("退格"), Tr("返回") } }) :
  		                                Prompts(c, { { "→", fav ? Tr("取消收藏") : Tr("收藏") }, { "Enter", Tr("打开") }, { Tr("退格"), Tr("返回") } });
  		const float tf = std::max(18.0f, H * 0.062f);
  		int         y = Header(c, a_y, Fit(WebTitle(cur), tf, c.w - 2 * pad - int(tf * 1.2f)).c_str());
@@ -1334,7 +1444,7 @@ index f845d6b..1e47615 100644
  		c.clipY0 = top;
  		c.clipY1 = limit;
 -		if (cur.sel >= 0) {
-+		if (cur.sel >= 0 && !powerPage) {
++		if (cur.sel >= 0 && (!powerPage || !g_webLinks[std::size_t(cur.sel)].powerRow)) {
  			Rect(c, int(std::lround(box.x)), int(std::lround(box.y)), int(std::lround(box.w)), int(std::lround(box.h)), kSelBg);
  		}
  		for (std::size_t i = 0; i < items.size(); ++i) {
@@ -1488,7 +1598,7 @@ index f845d6b..1e47615 100644
  				break;
  			}
  			case Key::kEnter: {
-+				if (st.openedApp == kAppCaptain && CaptainLocal(w) && w.page == "@cc:power-read") {
++				if (st.openedApp == kAppCaptain && CaptainLocal(w) && w.page == "@cc:power-read" && (w.sel < 0 || w.sel >= nl || g_webLinks[std::size_t(w.sel)].powerRow)) {
 +					if (!g_captainCommand.empty()) return Action::kNone;
 +					g_captainCommand = "@cc:power-refresh";
 +					break;
@@ -1500,7 +1610,7 @@ index f845d6b..1e47615 100644
  					return Action::kNone;
  				}
  				if (!to.page.empty() && to.page[0] == '@') to.title = link.label;
-+				const bool captainClick = st.openedApp == kAppCaptain && CaptainLocal(w) && CaptainLocal(to) && (to.page == "@cc:jump-sol" || to.page == "@cc:jump-alpha" || to.page.rfind("@cc:jump-to:",0)==0 || to.page.rfind("@cc:cruise-go:",0)==0);
++				const bool captainClick = st.openedApp == kAppCaptain && CaptainLocal(w) && CaptainLocal(to) && (to.page == "@cc:takeoff-go" || to.page.rfind("@cc:throttle-go:",0)==0 || to.page == "@cc:jump-sol" || to.page == "@cc:jump-alpha" || to.page.rfind("@cc:jump-to:",0)==0 || to.page.rfind("@cc:cruise-go:",0)==0);
  				go(std::move(to));
 +				if (captainClick) { g_captainCommand = w.page; g_webLive.erase(w.page); }
  				break;
@@ -1571,7 +1681,7 @@ index f845d6b..1e47615 100644
 +				g_webDrawnKey.clear();
 +				g_webLinks.clear();
 +				g_sel.page = -1;
-+				Log("captain 0.5.7: default landing page opened (FTL receipt-aware guard; indexed discovery)");
++				Log("captain 0.5.9: default landing page opened (experimental takeoff and throttle)");
 +			} else {
 +				Log("captain: default landing page unavailable; showing app grid");
 +			}

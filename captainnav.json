@@ -9,7 +9,7 @@
       "title": "Captain Command",
       "blocks": [
         {
-          "note": "LOCAL SHIP NETWORK // CAPTAIN CONTROLS 0.5.7"
+          "note": "LOCAL SHIP NETWORK // CAPTAIN CONTROLS 0.5.9"
         },
         {
           "kv": [
@@ -19,6 +19,11 @@
         },
         {
           "hr": true
+        },
+        {
+          "link": "Take off",
+          "to": "takeoff",
+          "sub": "Experimental launch order"
         },
         {
           "link": "Interstellar navigation",
@@ -38,7 +43,7 @@
         {
           "link": "Engineering",
           "to": "@cc:power-read",
-          "sub": "Reactor and power routing"
+          "sub": "Reactor, power routing and throttle"
         },
         {
           "note": "Hold Backspace to return to Captain Command."
@@ -63,6 +68,60 @@
           "link": "Select destination",
           "to": "@cc:cruise-list",
           "sub": "Current-system planets and moons"
+        }
+      ]
+    },
+    "takeoff": {
+      "title": "Take off",
+      "blocks": [
+        {
+          "note": "Confirm only aboard your landed home ship, when normal takeoff is available. Experimental debug-command route; fuel and quest restrictions not verified."
+        },
+        {
+          "link": "Confirm takeoff",
+          "to": "@cc:takeoff-go",
+          "sub": "Close phone and request launch"
+        },
+        {
+          "link": "Cancel",
+          "to": "home"
+        }
+      ]
+    },
+    "throttle": {
+      "title": "Throttle",
+      "blocks": [
+        {
+          "note": "Select requested forward velocity. Experimental; not measured speed. Only in normal space flight, not cruise or grav jump."
+        },
+        {
+          "link": "0% \u2014 Stop request",
+          "to": "@cc:throttle-go:0",
+          "sub": "Close phone and request velocity"
+        },
+        {
+          "link": "25% \u2014 Quarter ahead",
+          "to": "@cc:throttle-go:25",
+          "sub": "Close phone and request velocity"
+        },
+        {
+          "link": "50% \u2014 Half ahead",
+          "to": "@cc:throttle-go:50",
+          "sub": "Close phone and request velocity"
+        },
+        {
+          "link": "75% \u2014 Three quarters",
+          "to": "@cc:throttle-go:75",
+          "sub": "Close phone and request velocity"
+        },
+        {
+          "link": "100% \u2014 Full ahead",
+          "to": "@cc:throttle-go:100",
+          "sub": "Close phone and request velocity"
+        },
+        {
+          "link": "Back to Engineering",
+          "to": "@cc:power-read"
         }
       ]
     }
