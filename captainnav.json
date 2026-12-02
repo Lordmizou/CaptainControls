@@ -9,7 +9,7 @@
       "title": "Captain Command",
       "blocks": [
         {
-          "note": "LOCAL SHIP NETWORK // CAPTAIN CONTROLS 0.5.15"
+          "note": "LOCAL SHIP NETWORK // CAPTAIN CONTROLS 0.5.17"
         },
         {
           "kv": [
@@ -58,7 +58,7 @@
         {
           "link": "Ships & Stations",
           "to": "@cc:orbit-list",
-          "sub": "Vessels in this orbit"
+          "sub": "Radar, hail, dock and follow"
         },
         {
           "link": "Engineering",

@@ -1,7 +1,7 @@
 # Build a fresh Captain Controls overlay from the pinned StarPhone source snapshot.
 $ErrorActionPreference = 'Stop'
 $root = $PSScriptRoot
-$captainVersion = '0.5.15'
+$captainVersion = '0.5.17'
 $commit = 'e9bd27f24543848160e1a718e527a834a78068b3'
 $patchPath = Join-Path $root 'CaptainApp.patch'
 $menuPath = Join-Path $root 'captainnav.json'
@@ -50,7 +50,7 @@ try {
     Push-Location 'plugin'
     try {
         Run 'xmake' @('config', '-y', '--mode=releasedbg', '--toolchain=msvc')
-        foreach ($testTarget in @('CaptainGravStateTest', 'CaptainContactTravelTest', 'CaptainContactsTest', 'CaptainOrbitTest')) {
+        foreach ($testTarget in @('CaptainGravStateTest', 'CaptainFTLGuardTest', 'CaptainContactTravelTest', 'CaptainContactsTest', 'CaptainOrbitTest', 'CaptainRadarTest', 'CaptainVesselRequestTest', 'CaptainVesselPolicyTest')) {
             Run 'xmake' @('build', '-y', $testTarget)
             Run 'xmake' @('run', $testTarget)
         }
