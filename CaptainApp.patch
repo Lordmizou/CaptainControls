@@ -140,6 +140,165 @@ index 0000000..ebec44b
 +		return out;
 +	}
 +}
+diff --git a/plugin/src/captain_quest_index.h b/plugin/src/captain_quest_index.h
+new file mode 100644
+index 0000000..4218d3b
+--- /dev/null
++++ b/plugin/src/captain_quest_index.h
+@@ -0,0 +1,153 @@
++#pragma once
++
++// Disk-only quest catalogue. It never dereferences game memory or assumes a
++// plugin's runtime load index: callers resolve editor IDs through TESForm.
++#include <algorithm>
++#include <array>
++#include <cctype>
++#include <cstdint>
++#include <cstring>
++#include <filesystem>
++#include <fstream>
++#include <istream>
++#include <set>
++#include <string>
++#include <vector>
++#include <zlib.h>
++
++namespace CaptainQuestIndex
++{
++	constexpr std::uint32_t kMaxRecordBytes = 32u * 1024u * 1024u;
++	constexpr std::size_t kMaxEditorLength = 512;
++	constexpr std::size_t kMaxQuests = 100000;
++	constexpr std::size_t kMaxPlugins = 4096;
++	using Names = std::set<std::string>;
++
++	inline std::uint32_t U32(const unsigned char* p)
++	{
++		return std::uint32_t(p[0]) | (std::uint32_t(p[1]) << 8) |
++		       (std::uint32_t(p[2]) << 16) | (std::uint32_t(p[3]) << 24);
++	}
++	inline bool Tag(const unsigned char* p, const char* text) { return std::memcmp(p, text, 4) == 0; }
++
++	// An EDID must be one bounded, terminated, nonempty string. Do not feed
++	// malformed plugin bytes to the engine's string table.
++	inline std::string EditorID(const std::vector<unsigned char>& bytes)
++	{
++		std::size_t pos = 0;
++		std::uint32_t extended = 0;
++		bool hasExtended = false;
++		std::string editor;
++		while (pos < bytes.size()) {
++			if (bytes.size() - pos < 6) return {};
++			const auto* h = bytes.data() + pos;
++			std::uint32_t size = std::uint32_t(h[4]) | (std::uint32_t(h[5]) << 8);
++			pos += 6;
++			if (hasExtended) { size = extended; hasExtended = false; }
++			if (size > bytes.size() - pos) return {};
++			if (Tag(h, "XXXX")) {
++				if (size != 4) return {};
++				extended = U32(bytes.data() + pos);
++				hasExtended = true;
++			} else if (Tag(h, "EDID")) {
++				if (!editor.empty() || size < 2 || size > kMaxEditorLength + 1 || bytes[pos + size - 1] != 0) return {};
++				for (std::uint32_t i = 0; i + 1 < size; ++i) {
++					if (bytes[pos + i] < 0x20 || bytes[pos + i] == 0x7f) return {};
++				}
++				editor.assign(reinterpret_cast<const char*>(bytes.data() + pos), size - 1);
++			}
++			pos += size;
++		}
++		return hasExtended ? std::string{} : editor;
++	}
++
++	inline bool Walk(std::istream& file, std::uint64_t pos, std::uint64_t end,
++	                 bool inQuests, unsigned depth, Names& names)
++	{
++		if (depth > 16) return false;
++		while (pos < end) {
++			if (end - pos < 24) return false;
++			std::array<unsigned char, 24> h{};
++			file.seekg(static_cast<std::streamoff>(pos));
++			if (!file.read(reinterpret_cast<char*>(h.data()), h.size())) return false;
++			const auto size = U32(h.data() + 4);
++			const bool group = Tag(h.data(), "GRUP");
++			const std::uint64_t span = group ? size : std::uint64_t(size) + 24;
++			if (span < 24 || span > end - pos) return false;
++			if (group) {
++				// Top-level labels are record signatures. Skip unrelated groups,
++				// including the very large world/cell trees.
++				if (inQuests || (U32(h.data() + 12) == 0 && Tag(h.data() + 8, "QUST"))) {
++					if (!Walk(file, pos + 24, pos + span, true, depth + 1, names)) return false;
++				}
++			} else if (Tag(h.data(), "QUST")) {
++				const auto flags = U32(h.data() + 8);
++				if (!(flags & 0x20u) && size > 0 && size <= kMaxRecordBytes) {
++					std::vector<unsigned char> data(size);
++					if (!file.read(reinterpret_cast<char*>(data.data()), size)) return false;
++					if (flags & 0x40000u) {
++						if (size < 4) return false;
++						const auto rawSize = U32(data.data());
++						if (!rawSize || rawSize > kMaxRecordBytes) return false;
++						std::vector<unsigned char> raw(rawSize);
++						uLongf decoded = rawSize;
++						if (uncompress(raw.data(), &decoded, data.data() + 4, uLong(size - 4)) != Z_OK || decoded != rawSize) return false;
++						data.swap(raw);
++					}
++					if (auto editor = EditorID(data); !editor.empty()) {
++						if (names.size() >= kMaxQuests) return false;
++						names.insert(std::move(editor));
++					}
++				}
++			}
++			pos += span;
++		}
++		return true;
++	}
++
++	inline bool Read(std::istream& file, std::uint64_t bytes, Names& names)
++	{
++		if (bytes < 24) return false;
++		std::array<unsigned char, 24> first{};
++		file.seekg(0);
++		if (!file.read(reinterpret_cast<char*>(first.data()), first.size()) || !Tag(first.data(), "TES4")) return false;
++		Names candidate;
++		if (!Walk(file, 0, bytes, false, 0, candidate)) return false;
++		if (candidate.size() > kMaxQuests - names.size()) return false;
++		names.insert(candidate.begin(), candidate.end());
++		return true;
++	}
++
++	struct Catalogue
++	{
++		Names names;
++		std::size_t files = 0;
++		std::size_t rejected = 0;
++	};
++
++	inline Catalogue Load(const std::filesystem::path& dataDirectory)
++	{
++		Catalogue result;
++		std::error_code ec;
++		std::vector<std::filesystem::path> paths;
++		for (std::filesystem::directory_iterator it(dataDirectory, ec), end; !ec && it != end; it.increment(ec)) {
++			if (!it->is_regular_file(ec) || ec) continue;
++			auto ext = it->path().extension().string();
++			std::transform(ext.begin(), ext.end(), ext.begin(), [](unsigned char ch) { return static_cast<char>(std::tolower(ch)); });
++			if (ext == ".esm" || ext == ".esp" || ext == ".esl") {
++				if (paths.size() >= kMaxPlugins) { ++result.rejected; break; }
++				paths.push_back(it->path());
++			}
++		}
++		if (ec) ++result.rejected;
++		std::sort(paths.begin(), paths.end());
++		for (const auto& path : paths) {
++			std::ifstream file(path, std::ios::binary | std::ios::ate);
++			if (!file || file.tellg() < 24) { ++result.rejected; continue; }
++			const auto bytes = static_cast<std::uint64_t>(file.tellg());
++			if (Read(file, bytes, result.names)) ++result.files;
++			else ++result.rejected;
++		}
++		return result;
++	}
++}
 diff --git a/plugin/src/captain_takeoff.h b/plugin/src/captain_takeoff.h
 new file mode 100644
 index 0000000..26bb561
@@ -250,10 +409,34 @@ index 991f3d4..064faa9 100644
  			{ "飞船中继", "Ship relay" },
  			{ "城市网络", "City network" },
 diff --git a/plugin/src/main.cpp b/plugin/src/main.cpp
-index 376e2bd..d509450 100644
+index 376e2bd..24a6b89 100644
 --- a/plugin/src/main.cpp
 +++ b/plugin/src/main.cpp
-@@ -342,6 +342,17 @@ namespace
+@@ -274,14 +274,18 @@ namespace
+ 		using UF = RE::USER_EVENT_FLAG;
+ 		using OF = RE::OTHER_EVENT_FLAG;
+ 		const auto user = UF::Fighting | UF::Sneaking | UF::Jumping;
+-		// Favorites alone did not stop the controller's quick menu (D-pad): every menu and action the pad could reach is
+-		// off; the FavoritesMenu is also closed if it opens anyway (Tick)
+-		const auto other = OF::Activate | OF::Favorites | OF::HandScanner | OF::VATS | OF::CamSwitch | OF::Journal | OF::FastTravel |
+-		                   OF::PipboyLight | OF::ZKey | OF::Takeoff | OF::Inventory | OF::GravJump | OF::FarTravel;
++		// Block buttons used to navigate the phone, leaving ship travel permissions alone.
++		// On 1.16.244 the running-Cruise guard at RVA 13FDA60 checks FarTravel
++		// (0x8000); disabling it can send Cruise's update straight to StopCruise.
++		// The phone owns only this layer; never force another mod's permissions on.
++		constexpr auto other = OF::Activate | OF::Favorites | OF::HandScanner | OF::VATS | OF::CamSwitch | OF::Journal |
++		                   OF::PipboyLight | OF::ZKey | OF::Inventory;
++		static_assert((std::to_underlying(other) & (std::to_underlying(OF::FastTravel) | std::to_underlying(OF::Takeoff) |
++		               std::to_underlying(OF::GravJump) | std::to_underlying(OF::FarTravel))) == 0);
+ 		g_inputLayer->EnableUserEvent(user, !a_block, RE::USER_EVENT_SENDER_ID::Script);
+ 		g_inputLayer->EnableOtherEvent(other, !a_block, RE::USER_EVENT_SENDER_ID::Script);
+ 		g_inputBlocked = a_block;
+-		REX::INFO("input: game controls {} (layer {})", a_block ? "blocked" : "restored", g_inputLayer->GetLayerID());
++		REX::INFO("input: phone buttons {} (layer {}); ship travel permissions untouched", a_block ? "blocked" : "restored", g_inputLayer->GetLayerID());
+ 	}
+ 
+ 	// controller rumble, if enabled in the Settings app
+@@ -342,6 +346,17 @@ namespace
  	std::array<bool, 6>                g_navDown{};
  	constexpr std::size_t              kStepPhotoMode = 99;  // Step::binding value: open the game's photo mode
  	constexpr std::size_t              kStepAcceptMission = 98;  // Step::binding value: accept g_acceptQuest
@@ -271,7 +454,7 @@ index 376e2bd..d509450 100644
  	std::uint32_t                      g_acceptQuest = 0;
  	std::uint32_t                      g_acceptWatch = 0;  // accepted remotely: track it once its objectives show
  	std::chrono::steady_clock::time_point g_acceptUntil{};
-@@ -355,6 +366,85 @@ namespace
+@@ -355,6 +370,89 @@ namespace
  		std::size_t                           binding;
  	};
  	std::deque<Step> g_steps;
@@ -281,6 +464,9 @@ index 376e2bd..d509450 100644
 +	std::atomic<bool> g_captainLoadingSave{false};
 +	std::uint64_t g_captainSeenLoadEpoch = 0;
 +	bool g_captainLoadObserversReady = false;
++	unsigned g_captainPadChecks = 0;
++	std::uint64_t g_captainPadEpoch = 0;
++	std::chrono::steady_clock::time_point g_captainPadCheckAt{}, g_captainPadCheckUntil{};
 +
 +	// Event callbacks only update atomics. The game task owns the queue, watch,
 +	// UI tokens, and engine reads, including same-time quickload cancellation.
@@ -322,13 +508,13 @@ index 376e2bd..d509450 100644
 +		auto* operations = RE::SaveLoadEvent::GetEventSource();
 +		auto* loaded = RE::TESLoadGameEvent::GetEventSource();
 +		if (!operations || !loaded) {
-+			REX::ERROR("captain 0.5.10: save-load observers unavailable; remote takeoff disabled");
++			REX::ERROR("captain 0.5.11: save-load observers unavailable; remote takeoff disabled");
 +			return;
 +		}
 +		operations->RegisterSink(&g_captainSaveLoadSink);
 +		loaded->RegisterSink(&g_captainLoadedSink);
 +		g_captainLoadObserversReady = true;
-+		REX::INFO("captain 0.5.10: save-load observers ready");
++		REX::INFO("captain 0.5.11: save-load observers ready");
 +	}
 +	bool CaptainOrderCurrent(std::uint64_t epoch)
 +	{
@@ -351,16 +537,38 @@ index 376e2bd..d509450 100644
 +		g_captainDest = g_captainShip = g_captainOrigin = 0;
 +		g_captainCruiseTry = 0;
 +		g_captainCourseSent = false;
++		g_captainPadChecks = 0;
 +		Ui::ClearCaptainCommand();
-+		if (active || removed) REX::INFO("captain 0.5.10: pending orders/checks cleared: {}", reason);
++		if (active || removed) REX::INFO("captain 0.5.11: pending orders/checks cleared: {}", reason);
 +	}
  
  	// last successful open / close; the next one waits until its animation is over
  	constexpr auto                        kActionGap = std::chrono::milliseconds(2500);
-@@ -390,6 +480,41 @@ namespace
+@@ -390,6 +488,62 @@ namespace
  		return open;
  	}
  
++	void LogCaptainCruiseSnapshot(const char* phase)
++	{
++		if (g_captainLoadingSave.load(std::memory_order_acquire) || GameMenuOpen()) return;
++		const auto state = Stats::CaptainReadCruiseState();
++		if (state.available) REX::INFO("captain 0.5.11: PAD cruise {} open={} active={} course={:08X}", phase, g_open, state.active, state.course);
++		else REX::INFO("captain 0.5.11: PAD cruise {} status unavailable", phase);
++	}
++	void ObserveCaptainPadCruise()
++	{
++		if (!g_captainPadChecks) return;
++		const auto now = std::chrono::steady_clock::now();
++		if (!CaptainOrderCurrent(g_captainPadEpoch) || now >= g_captainPadCheckUntil) {
++			g_captainPadChecks = 0;
++			return;
++		}
++		if (now < g_captainPadCheckAt || GameMenuOpen()) return;
++		LogCaptainCruiseSnapshot("follow-up");
++		--g_captainPadChecks;
++		g_captainPadCheckAt = now + std::chrono::seconds(1);
++	}
++
 +	void ObserveCaptainTakeoff()
 +	{
 +		if (!g_captainTakeoffWatch.Active()) return;
@@ -372,7 +580,7 @@ index 376e2bd..d509450 100644
 +			if (GameMenuOpen() || g_captainLoadingSave.load(std::memory_order_acquire)) detail = "game menu or save load active";
 +			else state = Stats::CaptainObserveTakeoff(ship, detail);
 +			if (detail != g_captainTakeoffLastDetail) {
-+				REX::INFO("captain 0.5.10: TAKEOFF observation ship={:08X}: {}", ship, detail);
++				REX::INFO("captain 0.5.11: TAKEOFF observation ship={:08X}: {}", ship, detail);
 +				g_captainTakeoffLastDetail = std::move(detail);
 +			}
 +		}
@@ -381,25 +589,47 @@ index 376e2bd..d509450 100644
 +		if (!CaptainOrderCurrent(g_captainTakeoffWatch.Epoch())) {
 +			g_captainTakeoffWatch.Reset();
 +			g_captainTakeoffLastDetail.clear();
-+			REX::INFO("captain 0.5.10: TAKEOFF observation cancelled during save load");
++			REX::INFO("captain 0.5.11: TAKEOFF observation cancelled during save load");
 +			return;
 +		}
 +		const auto result = g_captainTakeoffWatch.Observe(state, g_captainLoadEpoch.load(std::memory_order_acquire), now);
 +		if (result == CaptainTakeoff::Result::Confirmed) {
-+			REX::INFO("captain 0.5.10: TAKEOFF observed home ship {:08X} in space (3 stable samples)", ship);
++			REX::INFO("captain 0.5.11: TAKEOFF observed home ship {:08X} in space (3 stable samples)", ship);
 +			Stats::HudNotify("Home ship is now in space.");
 +		} else if (result == CaptainTakeoff::Result::TimedOut) {
-+			REX::WARN("captain 0.5.10: TAKEOFF not confirmed within 60 seconds; last observation: {}", g_captainTakeoffLastDetail);
++			REX::WARN("captain 0.5.11: TAKEOFF not confirmed within 60 seconds; last observation: {}", g_captainTakeoffLastDetail);
 +			if (!GameMenuOpen()) Stats::HudNotify("Takeoff was not confirmed.");
 +		} else if (result == CaptainTakeoff::Result::Cancelled) {
-+			REX::INFO("captain 0.5.10: TAKEOFF observation cancelled (save or ship context changed)");
++			REX::INFO("captain 0.5.11: TAKEOFF observation cancelled (save or ship context changed)");
 +		}
 +	}
 +
  	void QueuePreloadOpen()
  	{
  		using namespace std::chrono_literals;
-@@ -679,7 +804,7 @@ namespace
+@@ -473,7 +627,9 @@ namespace
+ 	// Returns true when the engine performed the action.
+ 	bool Perform(const Binding& a_b)
+ 	{
++		LogCaptainCruiseSnapshot(a_b.formID == 0x0001901F ? "before open action" : "before close action");
+ 		const bool ok = PerformRaw(a_b);
++		LogCaptainCruiseSnapshot("after slate action");
+ 		REX::INFO("{} ({:08X}) -> PerformAction returned {}", a_b.name, a_b.formID, ok);
+ 		if (ok || a_b.formID == 0x0001901F) {
+ 			g_refusedCloses = 0;
+@@ -489,6 +645,11 @@ namespace
+ 			Screen::SetActive(g_open);
+ 			Camera::SetActive(g_open);
+ 			BlockGameInput(g_open);
++			LogCaptainCruiseSnapshot("after phone input layer");
++			g_captainPadChecks = 3;
++			g_captainPadEpoch = g_captainLoadEpoch.load(std::memory_order_acquire);
++			g_captainPadCheckAt = std::chrono::steady_clock::now() + std::chrono::milliseconds(500);
++			g_captainPadCheckUntil = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+ 		} else if (g_open && a_b.formID != 0x0001901F && GameMenuOpen()) {
+ 			// a menu is up: the close comes again once it can run
+ 			REX::INFO("phone: close refused while a game menu is open; trying again in 1 s");
+@@ -679,7 +840,7 @@ namespace
  
  	bool g_padNavHold = false;  // controller buttons used to open / close are still held
  
@@ -408,7 +638,7 @@ index 376e2bd..d509450 100644
  
  	constexpr float kMusicDuck = 0.10f;  // music volume factor during dialogue
  
-@@ -747,6 +872,86 @@ namespace
+@@ -747,6 +908,87 @@ namespace
  	// SolNet live pages: "@news", "@story:<quest form ID hex>", "@here", "@ship", "@me"
  	std::vector<Web::Block> LivePage(const std::string& a_id)
  	{
@@ -431,7 +661,7 @@ index 376e2bd..d509450 100644
 +			g_captainTakeoffShip=ship;
 +			g_captainTakeoffEpoch=epoch;
 +			g_steps.push_back({std::chrono::steady_clock::now()+std::chrono::milliseconds(2500),kStepCaptainTakeoff});
-+			REX::INFO("captain 0.5.10: takeoff queued ship={:08X} epoch={}",ship,epoch);
++			REX::INFO("captain 0.5.11: takeoff queued ship={:08X} epoch={}",ship,epoch);
 +			return {Web::Paragraph("Takeoff request queued.")};
 +		}
 +		if (a_id.rfind("@cc:throttle-go:",0)==0) {
@@ -445,10 +675,11 @@ index 376e2bd..d509450 100644
 +			if (!Perform(kBindings[1])) return {Web::Paragraph("Phone close refused; throttle cancelled.")};
 +			g_captainThrottleShip=ship; g_captainThrottleStar=star; g_captainThrottlePercent=percent;
 +			g_steps.push_back({std::chrono::steady_clock::now()+std::chrono::milliseconds(2500),kStepCaptainThrottle});
-+			REX::INFO("captain 0.5.10: throttle queued ship={:08X} target={}pct",ship,percent);
++			REX::INFO("captain 0.5.11: throttle queued ship={:08X} target={}pct",ship,percent);
 +			return {Web::Paragraph("Throttle request queued.")};
 +		}
 +		if (a_id == "@cc:ftl-list") return Stats::CaptainFtlList();
++		if (a_id == "@cc:cruise-status") return Stats::CaptainCruiseStatus();
 +		if (a_id == "@cc:cruise-list" || a_id == "@cc:system-map") {
 +			if (GameMenuOpen()) return {Web::Paragraph("Close the game menu and retry.")};
 +			return Stats::CaptainCruiseList(a_id == "@cc:system-map");
@@ -495,24 +726,52 @@ index 376e2bd..d509450 100644
  		if (a_id == "@ssnn") return Stats::News({});
  		if (a_id.rfind("@ssnnlist:", 0) == 0) return Stats::News(a_id.substr(10));
  		if (a_id.rfind("@ssnn:", 0) == 0) return Stats::NewsStory(std::uint32_t(std::strtoul(a_id.c_str() + 6, nullptr, 16)));
-@@ -888,6 +1093,16 @@ namespace
+@@ -833,7 +1075,7 @@ namespace
+ 			const auto sel = Ui::SelectedQuest();
+ 			if (sel.formID) {
+ 				Quests::SetTracked(sel.formID, !sel.tracked);
+-				Ui::SetQuests(Quests::CollectActive(40));  // show the new state right away
++				Ui::SetQuests(Quests::CollectActive(256));  // show the new state right away
+ 			}
+ 			break;
+ 		}
+@@ -888,6 +1130,35 @@ namespace
  		if (!g_ready.load()) {
  			return;
  		}
 +		const auto epoch = g_captainLoadEpoch.load(std::memory_order_acquire);
 +		if (epoch != g_captainSeenLoadEpoch) {
 +			ClearCaptainFlightOrders("save-load event");
++			g_steps.clear();  // no delayed phone/mission action may cross into another save
++			g_acceptQuest = g_acceptWatch = 0;
++			Quests::ResetForSaveLoad();
++			Ui::ResetQuests();
++			g_open = false;
++			Screen::SetActive(false);
++			Camera::SetActive(false);
++			BlockGameInput(false);
 +			g_captainSeenLoadEpoch = epoch;
 +		}
 +		if (g_captainLoadingSave.load(std::memory_order_acquire)) return;
 +		if (auto* ui = RE::UI::GetSingleton(); ui && ui->IsMenuOpen(RE::BSFixedString{"MainMenu"})) {
 +			ClearCaptainFlightOrders("main menu");
++			g_steps.clear();
++			g_acceptQuest = g_acceptWatch = 0;
++			if (g_open || g_inputBlocked) {
++				g_open = false;
++				Screen::SetActive(false);
++				Camera::SetActive(false);
++				BlockGameInput(false);
++			}
++			return;
 +		}
++		Quests::TickCatalogue();
++		ObserveCaptainPadCruise();
 +		ObserveCaptainTakeoff();
  		// a game menu has the controls: keys and buttons are its own (edges are still consumed)
  		const bool menu = GameMenuOpen();
  		// open key (Settings app; default F7) toggles the phone; F8 also puts it away
-@@ -918,11 +1133,33 @@ namespace
+@@ -918,11 +1189,33 @@ namespace
  			g_padNavHold = false;
  		}
  
@@ -548,7 +807,7 @@ index 376e2bd..d509450 100644
  			};
  			for (std::size_t i = 0; i < std::size(nav); ++i) {
  				if (KeyEdge(nav[i].first, g_navDown[i]) && !menu) {
-@@ -930,20 +1167,7 @@ namespace
+@@ -930,20 +1223,7 @@ namespace
  					Navigate(nav[i].second);
  				}
  			}
@@ -570,7 +829,7 @@ index 376e2bd..d509450 100644
  			if (!g_padNavHold) {
  				constexpr std::pair<std::uint32_t, Ui::Key> padNav[] = {
  					{ Gamepad::kUp, Ui::Key::kUp }, { Gamepad::kDown, Ui::Key::kDown }, { Gamepad::kLeft, Ui::Key::kLeft },
-@@ -1027,7 +1251,45 @@ namespace
+@@ -1027,7 +1307,45 @@ namespace
  		if (!g_steps.empty() && std::chrono::steady_clock::now() >= g_steps.front().at) {
  			const auto b = g_steps.front().binding;
  			g_steps.pop_front();
@@ -583,18 +842,18 @@ index 376e2bd..d509450 100644
 +				const auto error = (!ship || g_open || GameMenuOpen()) ? std::string("Phone or game menu is open; takeoff cancelled.") :
 +				                   !CaptainOrderCurrent(orderEpoch) ? std::string("Save changed; takeoff cancelled.") :
 +				                   Stats::CaptainExecuteTakeoff(ship,orderEpoch,CaptainOrderCurrent);
-+				if (!error.empty()) { REX::INFO("captain 0.5.10: takeoff refused: {}",error); Stats::HudNotify(error); }
++				if (!error.empty()) { REX::INFO("captain 0.5.11: takeoff refused: {}",error); Stats::HudNotify(error); }
 +				else if (CaptainOrderCurrent(orderEpoch)) {
 +					g_captainTakeoffLastDetail.clear();
 +					g_captainTakeoffWatch.Start(ship,orderEpoch,CaptainTakeoff::Clock::now());
 +					Stats::HudNotify("Takeoff requested. Checking ship state...");
-+				} else REX::INFO("captain 0.5.10: TAKEOFF observation not started; save changed during dispatch");
++				} else REX::INFO("captain 0.5.11: TAKEOFF observation not started; save changed during dispatch");
 +			} else if (b == kStepCaptainThrottle) {
 +				const auto ship=g_captainThrottleShip, star=g_captainThrottleStar;
 +				const auto percent=g_captainThrottlePercent;
 +				g_captainThrottleShip=g_captainThrottleStar=0; g_captainThrottlePercent=-1;
 +				const auto error=(!ship || !star || g_open || GameMenuOpen()) ? std::string("Phone or game menu is open; throttle cancelled.") : Stats::CaptainExecuteThrottle(ship,star,percent);
-+				if (!error.empty()) { REX::INFO("captain 0.5.10: throttle refused: {}",error); Stats::HudNotify(error); }
++				if (!error.empty()) { REX::INFO("captain 0.5.11: throttle refused: {}",error); Stats::HudNotify(error); }
 +			} else if (b == kStepCaptainJump) {
 +				const auto dest = g_captainDest, ship = g_captainShip, origin = g_captainOrigin;
 +				g_captainDest = g_captainShip = g_captainOrigin = 0;
@@ -617,7 +876,27 @@ index 376e2bd..d509450 100644
  				OpenPhotoMode();
  			} else if (b == kStepAcceptMission) {
  				if (Quests::AcceptMission(g_acceptQuest)) {
-@@ -1124,13 +1386,13 @@ namespace
+@@ -1051,11 +1369,15 @@ namespace
+ 
+ 		// Quests app: refresh every 2 s while its page is open
+ 		static auto nextQuests = std::chrono::steady_clock::now();
+-		if (g_open && Ui::WantsQuests() && std::chrono::steady_clock::now() >= nextQuests) {
++		if (g_open && !menu && Ui::WantsQuests() && std::chrono::steady_clock::now() >= nextQuests) {
+ 			nextQuests = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+-			auto list = Quests::CollectActive(40);
+-			REX::INFO("quests: {} active with displayed objectives", list.size());
+-			Ui::SetQuests(std::move(list));
++			const auto* status = Quests::Status();
++			if (status && *status) Ui::SetQuestStatus(status);
++			else {
++				auto list = Quests::CollectActive(256);
++				REX::INFO("quests: {} active with displayed objectives", list.size());
++				Ui::SetQuests(std::move(list));
++			}
+ 		} else if (!Ui::WantsQuests()) {
+ 			nextQuests = std::chrono::steady_clock::now();
+ 		}
+@@ -1124,13 +1446,13 @@ namespace
  			}
  			for (const auto& id : ids) {
  				auto [it, added] = nextWeb.try_emplace(id, now);
@@ -629,11 +908,11 @@ index 376e2bd..d509450 100644
  				                  id == "@forum" || id.rfind("@board:", 0) == 0 || id.rfind("@thread:", 0) == 0 || id.rfind("@mail", 0) == 0 ||
  				                  id.rfind("@search:", 0) == 0 || id == "@trending" || id == "@bounty" || id == "@homes";
 -				const bool once = id.rfind("@pay:", 0) == 0 || id.rfind("@accept:", 0) == 0 || id.rfind("@refresh:", 0) == 0 ||
-+				const bool once = id.rfind("@cc:", 0) == 0 || id.rfind("@pay:", 0) == 0 || id.rfind("@accept:", 0) == 0 || id.rfind("@refresh:", 0) == 0 ||
++				const bool once = (id.rfind("@cc:", 0) == 0 && id != "@cc:cruise-status") || id.rfind("@pay:", 0) == 0 || id.rfind("@accept:", 0) == 0 || id.rfind("@refresh:", 0) == 0 ||
  				                  id.rfind("@list:", 0) == 0 || id.rfind("@unlist:", 0) == 0 || id.rfind("@paybounty:", 0) == 0;
  				// pages that hand out pay tokens keep them for a while
  				const bool order = id.rfind("@buy:", 0) == 0 || id.rfind("@sellitem:", 0) == 0 || id == "@bounty" || id == "@sell" || id.rfind("@sell:", 0) == 0;
-@@ -1256,6 +1518,7 @@ namespace
+@@ -1256,6 +1578,7 @@ namespace
  			if (gameHours >= 0 && hours > gameHours && hours - gameHours < 0.05) Battery::Standby(hours - gameHours, Ui::GetSettings().battery);
  			gameHours = hours;
  			Stats::BankTick(silent);  // SolNet bank ledger
@@ -641,7 +920,7 @@ index 376e2bd..d509450 100644
  			Stats::FeedTick(silent);  // Crewline
  			Stats::MarketTick();      // second-hand market sales
  			if (g_acceptWatch) {
-@@ -1297,9 +1560,11 @@ namespace
+@@ -1297,9 +1620,11 @@ namespace
  		if (!a_msg) {
  			return;
  		}
@@ -655,10 +934,151 @@ index 376e2bd..d509450 100644
  				DetectGameLanguage();
  				LoadSettings();
 diff --git a/plugin/src/quests.cpp b/plugin/src/quests.cpp
-index 529cbcf..2ec6e1e 100644
+index 529cbcf..636f85a 100644
 --- a/plugin/src/quests.cpp
 +++ b/plugin/src/quests.cpp
-@@ -166,10 +166,9 @@ namespace
+@@ -12,17 +12,104 @@
+ #include "pch.h"
+ #include "lang.h"
+ #include "quests.h"
++#include "captain_quest_index.h"
++
++#include "RE/B/BSStringPool.h"
+ 
+ #include <algorithm>
++#include <chrono>
+ #include <cstdio>
+ #include <cstring>
+ #include <string>
+ #include <fstream>
++#include <future>
+ #include <map>
++#include <set>
+ #include <unordered_map>
+ 
++#ifndef NOMINMAX
++#define NOMINMAX
++#endif
++#ifndef WIN32_LEAN_AND_MEAN
++#define WIN32_LEAN_AND_MEAN
++#endif
++#include <windows.h>
++
+ namespace
+ {
++	template <class T>
++	bool TryRead(const void* a_base, std::ptrdiff_t a_off, T& out)
++	{
++		SIZE_T bytes = 0;
++		return a_base && ReadProcessMemory(GetCurrentProcess(),
++			reinterpret_cast<const void*>(reinterpret_cast<std::uintptr_t>(a_base) + a_off),
++			&out, sizeof(T), &bytes) && bytes == sizeof(T);
++	}
++
++	template <class T>
++	T Read(const void* a_base, std::ptrdiff_t a_off)
++	{
++		T out{};
++		TryRead(a_base, a_off, out);
++		return out;
++	}
++
++	bool QuestRuntime()
++	{
++		// Objective fields/text natives below are the upstream 1.16.244 layout.
++		static const bool supported = [] {
++			const auto* module = GetModuleHandleW(nullptr);
++			const auto base = reinterpret_cast<std::uintptr_t>(module);
++			const auto pe = Read<std::uint32_t>(module, 0x3c);
++			const bool match = base && pe > 0 && pe < 0x1000 && Read<std::uint32_t>(module, pe) == 0x4550 &&
++			       Read<std::uint32_t>(module, pe + 8) == 0x6A1E0C18 &&
++			       Read<std::uint32_t>(module, pe + 24 + 56) == 0x089C2000 &&
++			       REL::ID(47496).address() == base + 0x5E3E30 &&
++			       REL::ID(67657).address() == base + 0xCA6EA0 &&
++			       REL::ID(36345).address() == base + 0x2D31D0;
++			if (!match) REX::ERROR("captain 0.5.11: quest runtime layout unavailable; quest reads disabled");
++			return match;
++		}();
++		return supported;
++	}
++
++	bool CanReadQuests()
++	{
++		if (!QuestRuntime()) return false;
++		auto* ui = RE::UI::GetSingleton();
++		static const RE::BSFixedString mainMenu{ "MainMenu" }, loadingMenu{ "LoadingMenu" };
++		if (!ui || ui->IsMenuOpen(mainMenu) || ui->IsMenuOpen(loadingMenu)) return false;
++		auto* player = RE::PlayerCharacter::GetSingleton();
++		return player && Read<void*>(player, 0xB0);
++	}
++
++	std::string ObjectiveText(const void* objective)
++	{
++		// BSFixedString stores one pool-entry pointer. Use the pinned Entry
++		// fields to copy text without invoking c_str() on a mutable objective.
++		// A load or invalidated string yields an empty row, not a dereference.
++		using Entry = RE::BSStringPool::Entry;
++		const Entry* entry = Read<const Entry*>(objective, 0);
++		for (unsigned depth = 0; entry && depth < 8; ++depth) {
++			Entry copy{};
++			if (!TryRead(entry, 0, copy)) return {};
++			if (copy._flags & Entry::kExternal) {
++				if (copy._right == entry) return {};
++				entry = copy._right;
++				continue;
++			}
++			if (!copy._length || copy._length > 16384) return {};
++			std::string text(copy._length, '\0');
++			SIZE_T bytes = 0;
++			const auto address = reinterpret_cast<std::uintptr_t>(entry) + sizeof(Entry);
++			if (!ReadProcessMemory(GetCurrentProcess(), reinterpret_cast<const void*>(address), text.data(), text.size(), &bytes) || bytes != text.size()) return {};
++			if (!text.empty() && text.back() == '\0') text.pop_back();
++			if (text.find('\0') != std::string::npos) return {};
++			return text;
++		}
++		return {};
++	}
++
+ 	constexpr std::ptrdiff_t kQuestFlags = 0x114;
+ 	constexpr std::ptrdiff_t kObjCount = 0x148;
+ 	constexpr std::ptrdiff_t kObjArray = 0x150;
+@@ -65,10 +152,10 @@ namespace
+ 
+ 	const QuestType* TypeOf(const RE::TESForm* a_quest)
+ 	{
+-		const auto raw = *reinterpret_cast<const std::uintptr_t*>(reinterpret_cast<std::uintptr_t>(a_quest) + kQuestTypeKeyword);
++		const auto raw = Read<std::uintptr_t>(a_quest, kQuestTypeKeyword);
+ 		std::uint32_t id = 0;
+ 		if (raw > 0xFFFFFFFFull) {
+-			id = reinterpret_cast<const RE::TESForm*>(raw)->GetFormID();
++			id = Read<std::uint32_t>(reinterpret_cast<const void*>(raw), 0x28);
+ 		} else {
+ 			id = static_cast<std::uint32_t>(raw);
+ 		}
+@@ -80,12 +167,6 @@ namespace
+ 		return nullptr;
+ 	}
+ 
+-	template <class T>
+-	T Read(const void* a_base, std::ptrdiff_t a_off)
+-	{
+-		return *reinterpret_cast<const T*>(reinterpret_cast<std::uintptr_t>(a_base) + a_off);
+-	}
+-
+ 	// The quest name is not inside TESQuest: the loader (FUN_140D0B8D0) puts FULL in a separate form component
+ 	// (key DAT_145FDCE50). FUN_1405E3E30 (Address Library ID 47496) returns a form's full name through it, already
+ 	// without a "<ID=...>" prefix.
+@@ -128,8 +209,7 @@ namespace
+ 		using set_t = void (*)(EngineString*, const char*, std::uint32_t);
+ 		using proc_t = void (*)(EngineString*, const RE::TESForm*, std::int32_t);
+ 		reinterpret_cast<set_t>(kStringSet.address())(&s, a_text, 0);
+-		const auto   q = reinterpret_cast<std::uintptr_t>(a_quest);
+-		const auto   instance = *reinterpret_cast<const std::int32_t*>(q + 0x70);
++		const auto   instance = Read<std::int32_t>(a_quest, 0x70);
+ 		reinterpret_cast<proc_t>(kProcessText.address())(&s, a_quest, instance);
+ 		const char* out = s.cap > 12 ? *reinterpret_cast<const char* const*>(s.bytes) : reinterpret_cast<const char*>(s.bytes);
+ 		return out ? std::string(out, s.len != 0xFFFF ? s.len : std::strlen(out)) : std::string{};
+@@ -166,53 +246,116 @@ namespace
  
  namespace
  {
@@ -666,16 +1086,14 @@ index 529cbcf..2ec6e1e 100644
 -	// hash map; +0x10 entry array (0x18 bytes each: u32 form ID at +0, TESForm* at +8), +0x18 capacity,
 -	// +0x30 BSReadWriteLock. CommonLibSF's TESDataHandler::formArrays looked empty for quests in this version.
 -	constexpr REL::ID kAllFormsMap{ 883341 };
-+	// Captain 0.5.10: retain the tested temporary scanner bypass in source. The
-+	// old raw form-map walk crashed on a space-save load before it could validate
-+	// an entry's pointer. Phone quest indexing remains disabled pending repair.
- 	constexpr int     kQuestType = 91;  // form type byte (+0x2E) of MQ101, matches CommonLibSF's kQUST
- 
- 	std::vector<const RE::TESForm*> g_quests;  // every quest form, found once
-@@ -178,30 +177,8 @@ namespace
- 	void ScanQuests()
- 	{
- 		g_scanned = true;
+-	constexpr int     kQuestType = 91;  // form type byte (+0x2E) of MQ101, matches CommonLibSF's kQUST
+-
+-	std::vector<const RE::TESForm*> g_quests;  // every quest form, found once
+-	bool                            g_scanned = false;
+-
+-	void ScanQuests()
+-	{
+-		g_scanned = true;
 -		auto* map = *reinterpret_cast<std::uint8_t**>(kAllFormsMap.address());
 -		if (!map) {
 -			REX::WARN("quests: form map not ready");
@@ -697,16 +1115,350 @@ index 529cbcf..2ec6e1e 100644
 -			if (Read<std::uint8_t>(form, 0x2E) == kQuestType) {
 -				g_quests.push_back(form);
 -			}
--		}
++	constexpr int kQuestType = 91;
++	using QuestSnapshot = std::vector<RE::NiPointer<RE::TESForm>>;
++	enum class CatalogueState { kUnstarted, kReadingFiles, kResolving, kReady };
++	CatalogueState g_catalogueState = CatalogueState::kUnstarted;
++	const char* g_catalogueProblem = "";
++	std::future<CaptainQuestIndex::Catalogue> g_catalogueFuture;
++	std::vector<std::string> g_questEditorIDs;
++	std::size_t g_resolveCursor = 0;
++	std::set<std::uint32_t> g_questIDs;  // integers only, never persisted pointers
++	std::unordered_map<std::uint64_t, int> g_lastObjectives;
++	bool g_objectiveBaseline = false;
++
++	QuestSnapshot SnapshotQuests()
++	{
++		QuestSnapshot out;
++		if (g_catalogueState != CatalogueState::kReady || !CanReadQuests()) return out;
++		out.reserve(g_questIDs.size());
++		for (const auto id : g_questIDs) {
++			// The engine handles its own lookup-table lock. No raw buckets, no
++			// cached form/objective pointers, and no load-index arithmetic.
++			if (auto* form = RE::TESForm::LookupByID(id); form && form->Is(RE::FormType::kQUST)) out.emplace_back(form);
+ 		}
 -		lock->UnlockRead();
 -		REX::INFO("quests: scanned {} forms (map capacity {}), {} quests", forms, capacity, g_quests.size());
-+		g_quests.clear();
-+		REX::INFO("captain 0.5.10: quest form scan bypass active (phone quest indexing disabled)");
++		return out;
++	}
++
++	std::filesystem::path GameDataDirectory()
++	{
++		std::vector<wchar_t> path(32768);
++		const auto count = GetModuleFileNameW(nullptr, path.data(), static_cast<DWORD>(path.size()));
++		return count && count < path.size() ? std::filesystem::path(std::wstring(path.data(), count)).parent_path() / L"Data" : std::filesystem::path(L"Data");
  	}
  }
  
+ namespace Quests
+ {
++	void ResetForSaveLoad()
++	{
++		g_lastObjectives.clear();
++		g_objectiveBaseline = false;
++		g_questIDs.clear();
++		g_resolveCursor = 0;
++		g_catalogueProblem = "";
++		// A worker holds only file bytes/strings and is safe to finish during a
++		// load. Resolved IDs and objective state always restart in the new save.
++		if (g_catalogueState != CatalogueState::kReadingFiles) {
++			g_catalogueState = g_questEditorIDs.empty() ? CatalogueState::kUnstarted : CatalogueState::kResolving;
++		}
++	}
++
++	bool Ready() { return g_catalogueState == CatalogueState::kReady; }
++	const char* Status()
++	{
++		if (!QuestRuntime()) return "Quests are unavailable on this game version.";
++		if (*g_catalogueProblem) return g_catalogueProblem;
++		return Ready() ? "" : "Loading quests...";
++	}
++
++	void TickCatalogue()
++	{
++		if (Ready() || !CanReadQuests()) return;
++		if (g_catalogueState == CatalogueState::kUnstarted) {
++			// Discover editor IDs from plugin files. Neither the upstream's
++			// known-empty typed quest array nor the unsafe process-wide form-map
++			// scan that caused the space-load crash is accessed.
++			try {
++				const auto data = GameDataDirectory();
++				g_catalogueFuture = std::async(std::launch::async, [data] {
++					try { return CaptainQuestIndex::Load(data); }
++					catch (...) { CaptainQuestIndex::Catalogue failed; failed.rejected = 1; return failed; }
++				});
++				g_catalogueState = CatalogueState::kReadingFiles;
++				REX::INFO("captain 0.5.11: building disk-only quest catalogue; no runtime form-table scan");
++			} catch (...) {
++				g_catalogueProblem = "Could not start quest indexing. Check PhoneTest.log.";
++				g_catalogueState = CatalogueState::kReady;
++				REX::ERROR("captain 0.5.11: could not start quest catalogue worker");
++			}
++			return;
++		}
++		if (g_catalogueState == CatalogueState::kReadingFiles) {
++			if (!g_catalogueFuture.valid() || g_catalogueFuture.wait_for(std::chrono::seconds(0)) != std::future_status::ready) return;
++			try {
++				auto catalogue = g_catalogueFuture.get();
++				g_questEditorIDs.assign(catalogue.names.begin(), catalogue.names.end());
++				REX::INFO("captain 0.5.11: quest disk catalogue: {} editor IDs from {} plugin files; {} unreadable/rejected files", g_questEditorIDs.size(), catalogue.files, catalogue.rejected);
++			} catch (...) {
++				g_catalogueProblem = "Could not read quest files. Check PhoneTest.log.";
++				g_catalogueState = CatalogueState::kReady;
++				REX::ERROR("captain 0.5.11: quest catalogue worker result failed");
++				return;
++			}
++			g_catalogueState = CatalogueState::kResolving;
++		}
++		const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(2);
++		for (unsigned count = 0; g_resolveCursor < g_questEditorIDs.size() && count < 64; ++count) {
++			const RE::BSFixedString editor{ g_questEditorIDs[g_resolveCursor++].c_str() };
++			if (auto* form = RE::TESForm::LookupByEditorID(editor); form && form->Is(RE::FormType::kQUST)) g_questIDs.insert(form->GetFormID());
++			if (std::chrono::steady_clock::now() >= deadline) break;
++		}
++		if (g_resolveCursor == g_questEditorIDs.size()) {
++			if (g_questIDs.empty()) g_catalogueProblem = "Quest data is unavailable. Check PhoneTest.log.";
++			g_catalogueState = CatalogueState::kReady;
++			REX::INFO("captain 0.5.11: quests ready: {} loaded quest IDs resolved through engine lookup; raw form scan remains removed", g_questIDs.size());
++		}
++	}
++
+ 	std::vector<Ui::QuestEntry> CollectActive(std::size_t a_maxQuests)
+ 	{
+ 		std::vector<Ui::QuestEntry> result;
+-		if (!g_scanned) {
+-			ScanQuests();
+-		}
++		const auto quests = SnapshotQuests();
+ 		struct Keyed
+ 		{
+ 			int                type;  // rank in the mission menu (unknown types last)
+@@ -221,7 +364,8 @@ namespace Quests
+ 			Ui::QuestEntry     entry;
+ 		};
+ 		std::vector<Keyed> keyed;
+-		for (const RE::TESForm* q : g_quests) {
++		for (const auto& ownedQuest : quests) {
++			const auto* q = ownedQuest.get();
+ 			const auto count = Read<std::uint32_t>(q, kObjCount);
+ 			const auto objs = Read<const void* const*>(q, kObjArray);
+ 			if (!objs || count == 0 || count > 1024) {
+@@ -229,15 +373,15 @@ namespace Quests
+ 			}
+ 			Ui::QuestEntry entry;
+ 			for (std::uint32_t k = 0; k < count; ++k) {
+-				const void* o = objs[k];
+-				if (!o) {
++				const void* o = Read<const void*>(objs, k * sizeof(void*));
++				if (!o || Read<const RE::TESForm*>(o, 0x18) != q) {
+ 					continue;
+ 				}
+ 				const int shown = ShownState(Read<int>(o, kObjState));
+ 				if (!shown) {
+ 					continue;
+ 				}
+-				auto t = Clean(Resolve(reinterpret_cast<const RE::BSFixedString*>(o)->c_str(), q).c_str());
++				auto t = Clean(Resolve(ObjectiveText(o).c_str(), q).c_str());
+ 				if (t.empty()) {
+ 					continue;
+ 				}
+@@ -293,27 +437,25 @@ namespace Quests
+ 
+ 	std::vector<Change> PollChanges(bool a_silent)
+ 	{
+-		static std::unordered_map<std::uint64_t, int> last;  // (quest form ID << 16 | objective index) -> state
+-		static bool                                   baseline = false;
+ 		std::vector<Change>                           changes;
+-		if (!g_scanned) {
+-			ScanQuests();
+-		}
++		if (!Ready() || !CanReadQuests()) return changes;
++		const auto quests = SnapshotQuests();
+ 		std::size_t seen = 0;
+-		for (const RE::TESForm* q : g_quests) {
++		for (const auto& ownedQuest : quests) {
++			const auto* q = ownedQuest.get();
+ 			const auto count = Read<std::uint32_t>(q, kObjCount);
+ 			const auto objs = Read<const void* const*>(q, kObjArray);
+ 			if (!objs || count == 0 || count > 1024) {
+ 				continue;
+ 			}
+ 			for (std::uint32_t k = 0; k < count; ++k) {
+-				const void* o = objs[k];
+-				if (!o) {
++				const void* o = Read<const void*>(objs, k * sizeof(void*));
++				if (!o || Read<const RE::TESForm*>(o, 0x18) != q) {
+ 					continue;
+ 				}
+ 				const int  state = Read<int>(o, kObjState);
+ 				const auto key = (std::uint64_t(q->GetFormID()) << 16) | Read<std::uint16_t>(o, kObjIndex);
+-				auto [it, added] = last.try_emplace(key, state);
++				auto [it, added] = g_lastObjectives.try_emplace(key, state);
+ 				if (added && state == 0) {
+ 					continue;
+ 				}
+@@ -332,10 +474,10 @@ namespace Quests
+ 				} else if (now == 3 && was != 3) {
+ 					what = Tr("已失败：");
+ 				}
+-				if (!what || !baseline || a_silent) {
++				if (!what || !g_objectiveBaseline || a_silent) {
+ 					continue;
+ 				}
+-				auto text = Clean(Resolve(reinterpret_cast<const RE::BSFixedString*>(o)->c_str(), q).c_str());
++				auto text = Clean(Resolve(ObjectiveText(o).c_str(), q).c_str());
+ 				if (text.empty()) {
+ 					continue;
+ 				}
+@@ -348,11 +490,11 @@ namespace Quests
+ 			}
+ 		}
+ 		// a save load changes many objectives at once: record silently
+-		if (!baseline || a_silent || changes.size() > 6) {
++		if (!g_objectiveBaseline || a_silent || changes.size() > 6) {
+ 			if (seen) {
+-				REX::INFO("quests: {} objective changes recorded silently (baseline {}, silent {})", seen, baseline, a_silent);
++				REX::INFO("quests: {} objective changes recorded silently (baseline {}, silent {})", seen, g_objectiveBaseline, a_silent);
+ 			}
+-			baseline = true;
++			g_objectiveBaseline = true;
+ 			changes.clear();
+ 		}
+ 		return changes;
+@@ -374,11 +516,11 @@ namespace Quests
+ 				return t;
+ 			}
+ 			for (std::uint32_t k = 0; k < count; ++k) {
+-				const void* o = objs[k];
+-				if (!o) continue;
++				const void* o = Read<const void*>(objs, k * sizeof(void*));
++				if (!o || Read<const RE::TESForm*>(o, 0x18) != a_quest) continue;
+ 				const int shown = ShownState(Read<int>(o, kObjState));
+ 				if (!shown) continue;
+-				auto text = Clean(Resolve(reinterpret_cast<const RE::BSFixedString*>(o)->c_str(), a_quest).c_str());
++				auto text = Clean(Resolve(ObjectiveText(o).c_str(), a_quest).c_str());
+ 				if (text.empty()) continue;
+ 				(shown == 1 ? t.open : shown == 2 ? t.done : t.failed).push_back(std::move(text));
+ 			}
+@@ -588,6 +730,7 @@ namespace Quests
+ 	Refresh RefreshBoard(const std::string& a_board, std::uint32_t a_playerLocation)
+ 	{
+ 		Refresh      r;
++		if (!CanReadQuests()) { r.error = "Quest boards are unavailable during loading."; return r; }
+ 		const Board* board = nullptr;
+ 		for (const auto& b : kBoards) {
+ 			if (a_board == b.id) board = &b;
+@@ -642,9 +785,10 @@ namespace Quests
+ 
+ 	void LogBoards(const char* a_when)
+ 	{
+-		if (!g_scanned) ScanQuests();
++		const auto quests = SnapshotQuests();
+ 		std::map<const Board*, std::pair<int, int>> counts;  // accepted, open
+-		for (const RE::TESForm* q : g_quests) {
++		for (const auto& ownedQuest : quests) {
++			const auto* q = ownedQuest.get();
+ 			if (!IsMission(q) || !(Read<std::uint32_t>(q, kQuestFlags) & 1)) continue;
+ 			const auto t = TallyOf(q);
+ 			auto&      c = counts[BoardOf(q)];
+@@ -657,23 +801,26 @@ namespace Quests
+ 
+ 	std::string Name(std::uint32_t a_formID)
+ 	{
++		if (!CanReadQuests()) return {};
+ 		auto* q = RE::TESForm::LookupByID(a_formID);
+ 		return q && Read<std::uint8_t>(q, 0x2E) == kQuestType ? (IsMission(q) ? MissionName(q) : Clean(QuestName(q))) : std::string{};
+ 	}
+ 
+ 	bool HasShownObjective(std::uint32_t a_formID)
+ 	{
++		if (!CanReadQuests()) return false;
+ 		auto* q = RE::TESForm::LookupByID(a_formID);
+ 		return q && Read<std::uint8_t>(q, 0x2E) == kQuestType && !TallyOf(q).open.empty();
+ 	}
+ 
+ 	std::vector<Web::Block> Boards()
+ 	{
+-		if (!g_scanned) {
+-			ScanQuests();
+-		}
++		if (const auto* status = Status(); *status) return { Web::Paragraph(status) };
++		if (!CanReadQuests()) return { Web::Paragraph("Loading quests...") };
++		const auto quests = SnapshotQuests();
+ 		std::map<const Board*, std::pair<int, int>> counts;  // accepted, open
+-		for (const RE::TESForm* q : g_quests) {
++		for (const auto& ownedQuest : quests) {
++			const auto* q = ownedQuest.get();
+ 			if (!IsMission(q)) continue;
+ 			const auto t = TallyOf(q);
+ 			const bool open = t.open.empty() && t.done.empty() && t.failed.empty() && (Read<std::uint32_t>(q, kQuestFlags) & 1);
+@@ -740,9 +887,9 @@ namespace Quests
+ 
+ 	std::vector<Web::Block> Missions(const std::string& a_board)
+ 	{
+-		if (!g_scanned) {
+-			ScanQuests();
+-		}
++		if (const auto* status = Status(); *status) return { Web::Paragraph(status) };
++		if (!CanReadQuests()) return { Web::Paragraph("Loading quests...") };
++		const auto quests = SnapshotQuests();
+ 		const Board* board = nullptr;
+ 		for (const auto& b : kBoards) {
+ 			if (a_board == b.id) board = &b;
+@@ -753,7 +900,8 @@ namespace Quests
+ 			std::uint32_t id;
+ 		};
+ 		std::vector<Row> taken, open;
+-		for (const RE::TESForm* q : g_quests) {
++		for (const auto& ownedQuest : quests) {
++			const auto* q = ownedQuest.get();
+ 			if (!IsMission(q) || (board && BoardOf(q) != board)) continue;
+ 			const auto t = TallyOf(q);
+ 			auto       name = MissionName(q);
+@@ -789,6 +937,7 @@ namespace Quests
+ 	std::vector<Web::Block> Mission(std::uint32_t a_formID)
+ 	{
+ 		std::vector<Web::Block> out;
++		if (!CanReadQuests()) return { Web::Paragraph("Quests are unavailable during loading.") };
+ 		auto*                   q = RE::TESForm::LookupByID(a_formID);
+ 		if (!q || Read<std::uint8_t>(q, 0x2E) != kQuestType) {
+ 			out.push_back(Web::Paragraph(Tr("这个任务已经下架。")));
+@@ -832,6 +981,7 @@ namespace Quests
+ 	// is only read for that byte, so a zeroed buffer stands in for it.
+ 	bool AcceptMission(std::uint32_t a_formID)
+ 	{
++		if (!CanReadQuests()) return false;
+ 		constexpr REL::ID kSendMissionAccepted{ 91763 };
+ 		auto*             q = RE::TESForm::LookupByID(a_formID);
+ 		if (!q || Read<std::uint8_t>(q, 0x2E) != kQuestType) {
+@@ -853,6 +1003,7 @@ namespace Quests
+ 
+ 	bool SetTracked(std::uint32_t a_formID, bool a_tracked)
+ 	{
++		if (!CanReadQuests()) return false;
+ 		auto* quest = RE::TESForm::LookupByID(a_formID);
+ 		if (!quest || Read<std::uint8_t>(quest, 0x2E) != kQuestType) {
+ 			REX::WARN("quests: {:08X} is not a quest", a_formID);
+diff --git a/plugin/src/quests.h b/plugin/src/quests.h
+index f325082..b64b47f 100644
+--- a/plugin/src/quests.h
++++ b/plugin/src/quests.h
+@@ -9,6 +9,13 @@
+ // Call from the game's task thread.
+ namespace Quests
+ {
++	// Game-task-thread maintenance. Catalogue construction never scans the raw
++	// all-form map; its optional worker performs file I/O only.
++	void TickCatalogue();
++	bool Ready();
++	const char* Status();  // loading/error text, or empty when the catalogue is usable
++	void ResetForSaveLoad();
++
+ 	std::vector<Ui::QuestEntry> CollectActive(std::size_t a_maxQuests);
+ 
+ 	// Track / untrack a quest exactly like Papyrus Quest.SetActive (shows it in the HUD and on the compass).
 diff --git a/plugin/src/stats.cpp b/plugin/src/stats.cpp
-index 13caedd..9d41a0e 100644
+index 13caedd..bfa1aa6 100644
 --- a/plugin/src/stats.cpp
 +++ b/plugin/src/stats.cpp
 @@ -17,6 +17,7 @@
@@ -739,7 +1491,7 @@ index 13caedd..9d41a0e 100644
  namespace
  {
  	constexpr REL::ID kGetValue{ 118329 };
-@@ -753,6 +769,690 @@ namespace Stats
+@@ -753,6 +769,715 @@ namespace Stats
  		return out;
  	}
  
@@ -967,10 +1719,10 @@ index 13caedd..9d41a0e 100644
 +			const auto* command = CaptainNamedForm("FTL_SeamlessCmd", 0x0A);
 +			float v = -1.0f, c = -1.0f;
 +			if (!CaptainReadAt(version, 0x48, v) || !CaptainReadAt(command, 0x48, c) || v != 11.0f || !std::isfinite(c)) {
-+				REX::INFO("captain 0.5.10: FTL guard version={} cmd={}", v, c);
++				REX::INFO("captain 0.5.11: FTL guard version={} cmd={}", v, c);
 +				return "Cruise blocked: FTL idle state unavailable.";
 +			}
-+			REX::INFO("captain 0.5.10: FTL guard version={} cmd={}", v, c);
++			REX::INFO("captain 0.5.11: FTL guard version={} cmd={}", v, c);
 +			if (c != 0.0f && c != 13.0f && c != 19.0f) return "Cruise blocked: FTL bridge command = " + std::to_string(c);
 +		}
 +		return {};
@@ -989,14 +1741,14 @@ index 13caedd..9d41a0e 100644
 +		float initiated = -99.0f, calculating = -99.0f;
 +		const bool initOk = CaptainNativeGravValue(ship, init, initiated);
 +		const bool calcOk = CaptainNativeGravValue(ship, calc, calculating);
-+		REX::INFO("captain 0.5.10: grav state ship={:08X} initiated={} calculation={} valid={}/{}", FormID(ship), initiated, calculating, initOk, calcOk);
++		REX::INFO("captain 0.5.11: grav state ship={:08X} initiated={} calculation={} valid={}/{}", FormID(ship), initiated, calculating, initOk, calcOk);
 +		if (!initOk || !calcOk) return "Cruise blocked: native grav value read unavailable.";
 +		if (initiated != 0.0f && initiated != -1.0f) return "Cruise blocked: grav initiated value = " + std::to_string(initiated);
 +		if (calculating != 0.0f && calculating != -1.0f) return "Cruise blocked: grav calculation value = " + std::to_string(calculating);
 +		const auto guard = CaptainTransitionAndFTLGuard();
 +		if (!guard.empty()) return guard;
 +		if (initiated == -1.0f || calculating == -1.0f) {
-+			REX::INFO("captain 0.5.10: experimental negative idle accepted after independent native/transition/FTL checks");
++			REX::INFO("captain 0.5.11: experimental negative idle accepted after independent native/transition/FTL checks");
 +		}
 +		return {};
 +	}
@@ -1037,9 +1789,9 @@ index 13caedd..9d41a0e 100644
 +		if (command.empty()) return "Takeoff: ship identity unavailable.";
 +		// Documented ship native through console CF; the user verified this route
 +		// aboard the landed home ship. CF does not return an acceptance/result value.
-+		REX::INFO("captain 0.5.10: TAKEOFF dispatch {}", command);
++		REX::INFO("captain 0.5.11: TAKEOFF dispatch {}", command);
 +		Console(command);
-+		REX::INFO("captain 0.5.10: TAKEOFF dispatched once; awaiting observed space state");
++		REX::INFO("captain 0.5.11: TAKEOFF dispatched once; awaiting observed space state");
 +		return {};
 +	}
 +	CaptainTakeoff::Observation CaptainObserveTakeoff(std::uint32_t expectedShip, std::string& detail)
@@ -1126,9 +1878,9 @@ index 13caedd..9d41a0e 100644
 +		switch(percent) { case 0:fraction="0.0";break; case 25:fraction="0.25";break; case 50:fraction="0.5";break; case 75:fraction="0.75";break; case 100:fraction="1.0";break; default:return "Invalid throttle order."; }
 +		char command[128]{};
 +		std::snprintf(command,sizeof(command),"%08X.cf \"SpaceshipReference.SetForwardVelocity\" %s",ship,fraction);
-+		REX::INFO("captain 0.5.10: THROTTLE dispatch {}",command);
++		REX::INFO("captain 0.5.11: THROTTLE dispatch {}",command);
 +		Console(command);
-+		REX::INFO("captain 0.5.10: THROTTLE console returned; velocity not verified");
++		REX::INFO("captain 0.5.11: THROTTLE console returned; velocity not verified");
 +		Stats::HudNotify("Throttle request sent; actual speed not verified.");
 +		return {};
 +	}
@@ -1191,7 +1943,7 @@ index 13caedd..9d41a0e 100644
 +				}
 +			}
 +		}
-+		REX::INFO("captain 0.5.10: power request expectedShip={:08X} component={} before={} delta={} result={}", expectedShip, name, before, delta, message);
++		REX::INFO("captain 0.5.11: power request expectedShip={:08X} component={} before={} delta={} result={}", expectedShip, name, before, delta, message);
 +		auto out = CaptainPowerStatus();
 +		out.push_back(Web::Note(message));
 +		return out;
@@ -1205,12 +1957,37 @@ index 13caedd..9d41a0e 100644
 +		    !CaptainRead(reinterpret_cast<const void*>(address+2), displacement)) return 0;
 +		return address + 6 + displacement;
 +	}
++	CaptainCruiseSnapshot CaptainReadCruiseState()
++	{
++		CaptainCruiseSnapshot result;
++		if (!CaptainRuntime() || REL::ID(1016812).address() != CaptainBase() + 0x2014500 ||
++		    REL::ID(1016246).address() != CaptainBase() + 0x13FB920) return result;
++		auto* player = Player();
++		void* cell = nullptr;
++		std::uint8_t skip = 0, transition = 0, moving = 0;
++		if (!player || !CaptainReadAt(player, 0xB0, cell) || !cell ||
++		    !CaptainReadAt(reinterpret_cast<const void*>(CaptainBase()), 0x5E60B1D, skip) ||
++		    !CaptainReadAt(reinterpret_cast<const void*>(CaptainBase()), 0x5E60AFA, transition) ||
++		    !CaptainReadAt(player, 0xA9D, moving) || skip || transition || moving) return result;
++		if (!CaptainRead(reinterpret_cast<const void*>(CaptainCourseAddress()), result.course)) return result;
++		result.active = reinterpret_cast<bool (*)()>(REL::ID(1016812).address())();
++		result.available = true;
++		return result;
++	}
++	std::vector<Web::Block> CaptainCruiseStatus()
++	{
++		const auto state = CaptainReadCruiseState();
++		if (!state.available) return {Web::Pair("Cruise", "Status unavailable")};
++		std::vector<Web::Block> result{Web::Pair("Cruise", state.active ? "Engaged" : "Disengaged")};
++		if (state.active) result.push_back(Web::Pair("Course", state.course ? CaptainFormName(state.course) : "No destination set"));
++		return result;
++	}
 +	std::string CaptainCheckCruise(std::uint32_t body, std::uint32_t& shipId, std::uint32_t& origin)
 +	{
 +		auto* ship = CaptainAboard();
 +		const auto idleError = CaptainIdleError(ship);
 +		if (!idleError.empty()) {
-+			REX::INFO("captain 0.5.10: cruise gate ship={:08X} body={:08X} reason={}", ship ? FormID(ship) : 0u, body, idleError);
++			REX::INFO("captain 0.5.11: cruise gate ship={:08X} body={:08X} reason={}", ship ? FormID(ship) : 0u, body, idleError);
 +			return idleError;
 +		}
 +		shipId = FormID(ship); origin = CaptainStar(ship);
@@ -1254,23 +2031,23 @@ index 13caedd..9d41a0e 100644
 +	}
 +	std::vector<Web::Block> CaptainCruiseList(bool systemMap)
 +	{
-+		REX::INFO("captain 0.5.10: indexed local discovery begin map={}", systemMap);
++		REX::INFO("captain 0.5.11: indexed local discovery begin map={}", systemMap);
 +		auto* ship = CaptainAboard();
-+		REX::INFO("captain 0.5.10: aboard={}", ship != nullptr);
++		REX::INFO("captain 0.5.11: aboard={}", ship != nullptr);
 +		if (!ship) return {Web::Paragraph("Board your home ship in space."), Web::Link("Back to cruise", "cruise")};
 +		std::uint32_t currentBody=0;
 +		using BodyFn = std::uint32_t* (*)(std::uint32_t*, void*);
-+		REX::INFO("captain 0.5.10: resolving ship body");
++		REX::INFO("captain 0.5.11: resolving ship body");
 +		reinterpret_cast<BodyFn>(REL::ID(1015263).address())(&currentBody,ship);
-+		REX::INFO("captain 0.5.10: ship body={:08X}",currentBody);
++		REX::INFO("captain 0.5.11: ship body={:08X}",currentBody);
 +		const auto star = CaptainStarOf(currentBody);
-+		REX::INFO("captain 0.5.10: ship star={:08X}", star);
++		REX::INFO("captain 0.5.11: ship star={:08X}", star);
 +		if (!star || !CaptainValidStar(star)) return {Web::Paragraph("Current system unavailable."), Web::Link("Back to cruise", "cruise")};
 +		// Avoid scanning the live TESForm hash table, or resolving every planet through
 +		// native galaxy functions while a system transition may still be settling.
 +		const auto& index = CaptainBodyIndex();
 +		const auto& stars = CaptainStarIndex();
-+		REX::INFO("captain 0.5.10: master index bodies={} stars={}", index.size(), stars.size());
++		REX::INFO("captain 0.5.11: master index bodies={} stars={}", index.size(), stars.size());
 +		const auto it = stars.find(star);
 +		std::uint32_t numeric = 0;
 +		if (star == 0x5E5CBu) numeric = 0; // Sol: observed numeric system ID
@@ -1286,7 +2063,7 @@ index 13caedd..9d41a0e 100644
 +			bodies.emplace_back(CaptainFormName(id),id);
 +		}
 +		std::sort(bodies.begin(), bodies.end());
-+		REX::INFO("captain 0.5.10: indexed list star={:08X} numeric={:08X} matched={}", star, numeric, bodies.size());
++		REX::INFO("captain 0.5.11: indexed list star={:08X} numeric={:08X} matched={}", star, numeric, bodies.size());
 +		std::vector<Web::Block> out{Web::Pair("Current system", CaptainFormName(star)), Web::Heading("Planets and moons")};
 +		const CaptainOrbits::Index* orbits = systemMap ? &index : nullptr;
 +		if (systemMap) {
@@ -1296,7 +2073,7 @@ index 13caedd..9d41a0e 100644
 +				char hex[16]; std::snprintf(hex,sizeof(hex),"%08X",currentBody);
 +				out.push_back(Web::Pair("Current body target",std::string("@cc:cruise-go:")+hex));
 +			}
-+			REX::INFO("captain 0.5.10: current body candidate={:08X}",currentBody);
++			REX::INFO("captain 0.5.11: current body candidate={:08X}",currentBody);
 +		}
 +		for (const auto& [name, id] : bodies) {
 +			char hex[16]; std::snprintf(hex,sizeof(hex),"%08X",id);
@@ -1396,7 +2173,7 @@ index 13caedd..9d41a0e 100644
 +		if (!status || status() != 3 || !GetModuleHandleW(L"FTLSeamless.dll")) return "FTL and RemoteGravJump automatic mode must be active.";
 +		const auto idleError = CaptainIdleError(ship);
 +		if (!idleError.empty()) {
-+			REX::INFO("captain 0.5.10: jump gate ship={:08X} reason={}", shipId, idleError);
++			REX::INFO("captain 0.5.11: jump gate ship={:08X} reason={}", shipId, idleError);
 +			return idleError;
 +		}
 +		if (reinterpret_cast<bool (*)()>(REL::ID(1016812).address())()) return "Disengage cruise first.";
@@ -1431,7 +2208,7 @@ index 13caedd..9d41a0e 100644
  
  	void Console(const std::string& a_line)
 diff --git a/plugin/src/stats.h b/plugin/src/stats.h
-index 419b596..b54851d 100644
+index 419b596..344bdaf 100644
 --- a/plugin/src/stats.h
 +++ b/plugin/src/stats.h
 @@ -5,6 +5,7 @@
@@ -1442,7 +2219,7 @@ index 419b596..b54851d 100644
  
  #include <map>
  
-@@ -18,6 +19,21 @@ namespace Stats
+@@ -18,6 +19,29 @@ namespace Stats
  	std::vector<Ui::InfoRow> Character();
  	std::vector<Ui::InfoRow> Ship();
  	std::vector<Ui::InfoRow> Location();
@@ -1456,6 +2233,14 @@ index 419b596..b54851d 100644
 +	std::string CaptainCheckCruise(std::uint32_t body, std::uint32_t& shipId, std::uint32_t& origin);
 +	int CaptainExecuteCruise(std::uint32_t body, std::uint32_t ship, std::uint32_t origin, bool start, std::string& error);
 +	bool CaptainCourseConfirmed(std::uint32_t body, std::uint32_t ship, std::uint32_t origin);
++	struct CaptainCruiseSnapshot
++	{
++		bool available = false;
++		bool active = false;
++		std::uint32_t course = 0;
++	};
++	CaptainCruiseSnapshot CaptainReadCruiseState();  // read only; no start, stop, or course writes
++	std::vector<Web::Block> CaptainCruiseStatus();
 +	std::string CaptainCheckJump(std::uint32_t dest, std::uint32_t& shipId, std::uint32_t& origin);
 +	std::string CaptainExecuteJump(std::uint32_t dest, std::uint32_t expectedShip, std::uint32_t expectedOrigin);
 +	std::vector<Web::Block> CaptainCruiseList(bool systemMap = false);
@@ -1465,7 +2250,7 @@ index 419b596..b54851d 100644
  	// player level (0 if the player is not ready); used for the level-up message
  	int PlayerLevel();
 diff --git a/plugin/src/ui.cpp b/plugin/src/ui.cpp
-index f845d6b..fc06974 100644
+index f845d6b..adba1ac 100644
 --- a/plugin/src/ui.cpp
 +++ b/plugin/src/ui.cpp
 @@ -13,6 +13,7 @@
@@ -1502,7 +2287,15 @@ index f845d6b..fc06974 100644
  		case kAppSettings: return kSettingsPage;
  		case kAppCharge: return kChargePage;
  		default: return kPlaceholderPage;
-@@ -688,8 +692,12 @@ namespace
+@@ -565,6 +569,7 @@ namespace
+ 	unsigned   g_drawnVersion = 0;
+ 	std::vector<Ui::QuestEntry> g_quests;   // guarded by g_lock
+ 	bool                        g_questsLoaded = false;
++	std::string                 g_questStatus;
+ 	int                         g_questFirst = 0;  // first quest shown on the Quests page (render side)
+ 	// info pages (g_lock)
+ 	Ui::Info                 g_infoPage = Ui::Info::kNone;  // page g_infoRows belongs to
+@@ -688,8 +693,12 @@ namespace
  		std::string title;      // live pages: the label of the link that opened them
  		int         sel = -1;   // selected link (index in g_webLinks), -1 none
  		int         scroll = 0; // content pixels scrolled
@@ -1515,7 +2308,7 @@ index f845d6b..fc06974 100644
  	std::vector<WebLoc>                            g_webBack;      // history
  	int                                            g_webBookmark = 0;
  	int                                            g_signal = -1;  // bars 0..4; -1 = not known yet (shown as full)
-@@ -705,6 +713,7 @@ namespace
+@@ -705,6 +714,7 @@ namespace
  		bool        slider = false;  // a number picker (Web::Kind::kSlider): Left / Right change it
  		int         lo = 0, hi = 0;  // its range
  		int         value = 0;       // the number it shows
@@ -1523,7 +2316,28 @@ index f845d6b..fc06974 100644
  	};
  	std::vector<WebLinkPos> g_webLinks;
  	int                     g_webContentH = 0, g_webViewH = 1;
-@@ -2436,6 +2445,12 @@ namespace
+@@ -1712,7 +1722,11 @@ namespace
+ 		}
+ 		int y = Header(c, a_y, Tr("任务"), any ? note : nullptr);
+ 		if (!g_questsLoaded) {
+-			TextCentered(c, c.w / 2, y + int(H * 0.1f), Tr("读取中…"), nameF, kDim);
++			y += int(H * 0.1f);
++			for (const auto& line : Wrap(g_questStatus.empty() ? Tr("读取中…") : g_questStatus, objF, c.w - 2 * pad)) {
++				TextCentered(c, c.w / 2, y, line.c_str(), objF, kDim);
++				y += int(objF * 1.3f);
++			}
+ 			return;
+ 		}
+ 		if (g_quests.empty()) {
+@@ -1812,6 +1826,7 @@ namespace
+ 	// one quest: name, tracking, every displayed objective (open box = in progress, check = done, cross = failed)
+ 	void DrawQuestDetail(Canvas& c, const State& s, int a_y)
+ 	{
++		if (!g_questsLoaded) { DrawQuests(c, s, a_y); return; }
+ 		const float H = float(c.h);
+ 		const int   pad = Pad(c);
+ 		const float nameF = std::max(15.0f, H * 0.05f);
+@@ -2436,6 +2451,12 @@ namespace
  		return it == pages.end() ? nullptr : &it->second;
  	}
  
@@ -1536,7 +2350,7 @@ index f845d6b..fc06974 100644
  	// link target -> location: "page", "site:page", "site:" (home), "@live[:arg]" (same site)
  	bool WebResolve(const WebLoc& a_from, const std::string& a_target, WebLoc& a_to)
  	{
-@@ -2853,7 +2868,7 @@ namespace
+@@ -2853,7 +2874,7 @@ namespace
  		const auto& sites = Web::Sites();
  		if (a_loc.site < 0 || a_loc.site >= int(sites.size()) || Web::Ads().empty()) return false;
  		const auto& id = sites[std::size_t(a_loc.site)].id;
@@ -1545,7 +2359,7 @@ index f845d6b..fc06974 100644
  		for (const char* p : { "@pay:", "@buy:", "@sellitem:", "@list:", "@unlist:", "@paybounty:", "@accept:", "@refresh:" }) {
  			if (a_loc.page.rfind(p, 0) == 0) return false;
  		}
-@@ -3001,6 +3016,171 @@ namespace
+@@ -3001,6 +3022,171 @@ namespace
  		}
  	}
  
@@ -1717,7 +2531,7 @@ index f845d6b..fc06974 100644
  	void DrawWebSite(Canvas& c, const State&, int a_y)
  	{
  		const float H = float(c.h), W = float(c.w);
-@@ -3008,10 +3188,13 @@ namespace
+@@ -3008,10 +3194,13 @@ namespace
  		auto&       cur = g_webCur;
  		const auto& site = Web::Sites()[std::size_t(cur.site)];
  		const auto  key = WebKey(cur);
@@ -1733,7 +2547,7 @@ index f845d6b..fc06974 100644
  		                                Prompts(c, { { "→", fav ? Tr("取消收藏") : Tr("收藏") }, { "Enter", Tr("打开") }, { Tr("退格"), Tr("返回") } });
  		const float tf = std::max(18.0f, H * 0.062f);
  		int         y = Header(c, a_y, Fit(WebTitle(cur), tf, c.w - 2 * pad - int(tf * 1.2f)).c_str());
-@@ -3022,18 +3205,18 @@ namespace
+@@ -3022,18 +3211,18 @@ namespace
  				if (ch == ':') ch = '/';
  			}
  		}
@@ -1755,7 +2569,7 @@ index f845d6b..fc06974 100644
  			if (HasIcon(0xE871)) Icon(c, c.w / 2, top + int(H * 0.12f), 0xE871, H * 0.08f, kDim);
  			TextCentered(c, c.w / 2, top + int(H * 0.2f), Tr("无法连接到星网"), std::max(16.0f, H * 0.05f), kText);
  			int ly = top + int(H * 0.28f);
-@@ -3048,10 +3231,10 @@ namespace
+@@ -3048,10 +3237,10 @@ namespace
  		auto addLive = [&](const std::string& a_id) {
  			const auto it = g_webLive.find(a_id);
  			if (it == g_webLive.end()) {
@@ -1768,7 +2582,7 @@ index f845d6b..fc06974 100644
  			blocks.insert(blocks.end(), it->second.begin(), it->second.end());
  		};
  		if (!cur.page.empty() && cur.page[0] == '@') {
-@@ -3065,6 +3248,7 @@ namespace
+@@ -3065,6 +3254,7 @@ namespace
  			blocks.push_back(Web::Heading("404"));
  			blocks.push_back(Web::Paragraph(Tr("页面不存在。")));
  		}
@@ -1776,7 +2590,7 @@ index f845d6b..fc06974 100644
  		// one sponsored link per page, at the end
  		if (ShowsAds(cur) && blocks.size() >= 2) {
  			const auto& ad = Web::Ads()[AdFor(key)];
-@@ -3102,6 +3286,20 @@ namespace
+@@ -3102,6 +3292,20 @@ namespace
  				it.h = int(f * 1.5f) + int(f * 1.3f) * int(it.sub.size()) + (b.fraction >= 0 ? barH + int(f * 0.4f) : 0) + int(f * 0.35f);
  				break;
  			}
@@ -1797,7 +2611,7 @@ index f845d6b..fc06974 100644
  			case Web::Kind::kLink:
  			case Web::Kind::kAd: {
  				it.link = int(g_webLinks.size());
-@@ -3157,6 +3355,24 @@ namespace
+@@ -3157,6 +3361,24 @@ namespace
  		const int maxScroll = std::max(0, cy - g_webViewH);
  		cur.scroll = std::clamp(cur.scroll, 0, maxScroll);
  		if (cur.sel >= int(g_webLinks.size())) cur.sel = -1;
@@ -1822,7 +2636,7 @@ index f845d6b..fc06974 100644
  		// selection box over the selected link
  		FRect box{ -1, -1, 0, 0 };
  		if (cur.sel >= 0) {
-@@ -3170,7 +3386,7 @@ namespace
+@@ -3170,7 +3392,7 @@ namespace
  		const int saveY0 = c.clipY0, saveY1 = c.clipY1;
  		c.clipY0 = top;
  		c.clipY1 = limit;
@@ -1831,7 +2645,7 @@ index f845d6b..fc06974 100644
  			Rect(c, int(std::lround(box.x)), int(std::lround(box.y)), int(std::lround(box.w)), int(std::lround(box.h)), kSelBg);
  		}
  		for (std::size_t i = 0; i < items.size(); ++i) {
-@@ -3223,6 +3439,50 @@ namespace
+@@ -3223,6 +3445,50 @@ namespace
  				Rect(c, pad, iy + it.h - int(f * 0.2f), c.w - 2 * pad, 1, kLine, 0.5f);
  				break;
  			}
@@ -1882,7 +2696,7 @@ index f845d6b..fc06974 100644
  			case Web::Kind::kLink:
  			case Web::Kind::kAd: {
  				const auto& l = g_webLinks[std::size_t(it.link)];
-@@ -3650,11 +3910,11 @@ namespace Ui
+@@ -3650,11 +3916,11 @@ namespace Ui
  			st.openedApp = kAppCharge;
  			st.chargeStep = 0;
  		}
@@ -1899,7 +2713,7 @@ index f845d6b..fc06974 100644
  			st.page = kHome;
  			a_key = Key::kEnter;
  		}
-@@ -3709,11 +3969,27 @@ namespace Ui
+@@ -3709,11 +3975,27 @@ namespace Ui
  				}
  				if (st.page == kWebPage) {
  					g_webCur = {};
@@ -1927,7 +2741,7 @@ index f845d6b..fc06974 100644
  				}
  				break;
  			default: return Action::kNone;
-@@ -4066,10 +4342,25 @@ namespace Ui
+@@ -4066,10 +4348,25 @@ namespace Ui
  			auto&       w = g_webCur;
  			const auto& sites = Web::Sites();
  			auto        go = [&](WebLoc a_to) {
@@ -1953,7 +2767,7 @@ index f845d6b..fc06974 100644
  				g_sel.page = -1;
  				webMove = 1;
  				// recent pages (newest first, one entry per page)
-@@ -4273,6 +4564,7 @@ namespace Ui
+@@ -4273,6 +4570,7 @@ namespace Ui
  			const int  maxScroll = laid ? std::max(0, g_webContentH - view) : 0;
  			switch (a_key) {
  			case Key::kDown: {
@@ -1961,7 +2775,7 @@ index f845d6b..fc06974 100644
  				int next = w.sel + 1;
  				if (w.sel < 0) {
  					next = 0;
-@@ -4291,6 +4583,7 @@ namespace Ui
+@@ -4291,6 +4589,7 @@ namespace Ui
  				break;
  			}
  			case Key::kUp: {
@@ -1969,7 +2783,7 @@ index f845d6b..fc06974 100644
  				int prev = w.sel - 1;
  				if (w.sel < 0) {
  					prev = nl - 1;
-@@ -4305,6 +4598,7 @@ namespace Ui
+@@ -4305,6 +4604,7 @@ namespace Ui
  					w.scroll = std::max(0, w.scroll - step);
  					if (w.sel >= 0 && g_webLinks[std::size_t(w.sel)].y + g_webLinks[std::size_t(w.sel)].h > w.scroll + view) w.sel = -1;
  				} else if (w.sel >= 0) {
@@ -1977,7 +2791,7 @@ index f845d6b..fc06974 100644
  					w.sel = -1;
  				} else {
  					return Action::kNone;
-@@ -4312,6 +4606,11 @@ namespace Ui
+@@ -4312,8 +4612,25 @@ namespace Ui
  				break;
  			}
  			case Key::kEnter: {
@@ -1988,8 +2802,22 @@ index f845d6b..fc06974 100644
 +				}
  				if (w.sel < 0 || w.sel >= nl) return Action::kNone;
  				const auto& link = g_webLinks[std::size_t(w.sel)];
++				if (st.openedApp == kAppCaptain && CaptainLocal(w) && link.target == "@cc:quests") {
++					st.openedApp = kAppQuests;
++					st.homeSel = kAppQuests;
++					st.page = kQuestsPage;
++					st.questScroll = 0;
++					st.detailScroll = 0;
++					g_questsLoaded = false;
++					g_questFirst = 0;
++					g_captainCommand.clear();
++					if (a_feedback) *a_feedback = Feedback::kOpen;
++					break;
++				}
  				if (keyboard(link.target)) {  // a search box: the on-screen keyboard
-@@ -4324,11 +4623,26 @@ namespace Ui
+ 					if (a_feedback) *a_feedback = Feedback::kOpen;
+ 					break;
+@@ -4324,11 +4641,26 @@ namespace Ui
  					return Action::kNone;
  				}
  				if (!to.page.empty() && to.page[0] == '@') to.title = link.label;
@@ -2016,7 +2844,7 @@ index f845d6b..fc06974 100644
  				if (w.sel >= 0 && w.sel < nl && g_webLinks[std::size_t(w.sel)].slider) {  // a number picker
  					const auto& l = g_webLinks[std::size_t(w.sel)];
  					const auto  now = std::chrono::steady_clock::now();
-@@ -4343,7 +4657,7 @@ namespace Ui
+@@ -4343,7 +4675,7 @@ namespace Ui
  					if (g_webSliders.size() > 200) g_webSliders.erase(g_webSliders.begin());
  					break;
  				}
@@ -2025,7 +2853,7 @@ index f845d6b..fc06974 100644
  				// Right: add to / remove from the favourites
  				const auto key = WebKey(w);
  				const auto it = std::find_if(g_webFavs.begin(), g_webFavs.end(), [&](const WebFav& a_f) { return WebKey(a_f.loc) == key; });
-@@ -4362,12 +4676,14 @@ namespace Ui
+@@ -4362,12 +4694,14 @@ namespace Ui
  				break;
  			}
  			case Key::kBack: {
@@ -2040,7 +2868,7 @@ index f845d6b..fc06974 100644
  				}
  				g_sel.page = -1;
  				webMove = -1;
-@@ -4445,6 +4761,31 @@ namespace Ui
+@@ -4445,6 +4779,31 @@ namespace Ui
  		g_state.page = g_battery <= 0 ? kChargePage : kHome;
  		g_state.openedApp = g_battery <= 0 ? int(kAppCharge) : g_state.openedApp;
  		g_state.chargeStep = 0;
@@ -2064,7 +2892,7 @@ index f845d6b..fc06974 100644
 +				g_webDrawnKey.clear();
 +				g_webLinks.clear();
 +				g_sel.page = -1;
-+				Log("captain 0.5.10: default landing page opened (ship takeoff and throttle)");
++				Log("captain 0.5.11: default landing page opened (ship takeoff and throttle)");
 +			} else {
 +				Log("captain: default landing page unavailable; showing app grid");
 +			}
@@ -2072,7 +2900,7 @@ index f845d6b..fc06974 100644
  		g_camOpen = false;
  		g_signal = -1;  // measured again by the game thread (the player may have moved since)
  		g_anim.kind = Anim::kNone;
-@@ -4625,12 +4966,48 @@ namespace Ui
+@@ -4625,12 +4984,48 @@ namespace Ui
  	std::vector<std::string> WantsWeb()
  	{
  		std::lock_guard lk(g_lock);
@@ -2122,8 +2950,48 @@ index f845d6b..fc06974 100644
  		g_webLive[a_id] = std::move(a_blocks);
  		const auto shown = WebLiveIds(g_webCur);
  		if (g_state.page == kWebPage && std::find(shown.begin(), shown.end(), a_id) != shown.end()) ++g_version;
+@@ -4711,6 +5106,31 @@ namespace Ui
+ 		return g_quests[std::clamp(g_state.questScroll, 0, int(g_quests.size()) - 1)];
+ 	}
+ 
++	void ResetQuests()
++	{
++		std::lock_guard lk(g_lock);
++		g_quests.clear();
++		g_questsLoaded = false;
++		g_questStatus.clear();
++		g_questFirst = 0;
++		g_state.questScroll = 0;
++		g_state.detailScroll = 0;
++		++g_version;
++	}
++
++	void SetQuestStatus(std::string a_status)
++	{
++		std::lock_guard lk(g_lock);
++		if (!g_questsLoaded && g_questStatus == a_status) return;
++		g_quests.clear();
++		g_questsLoaded = false;
++		g_questStatus = std::move(a_status);
++		g_questFirst = 0;
++		g_state.questScroll = 0;
++		g_state.detailScroll = 0;
++		++g_version;
++	}
++
+ 	void SetQuests(std::vector<QuestEntry> a_quests)
+ 	{
+ 		std::lock_guard lk(g_lock);
+@@ -4725,6 +5145,7 @@ namespace Ui
+ 			}
+ 		}
+ 		g_questsLoaded = true;
++		g_questStatus.clear();
+ 		if (g_state.questScroll >= int(g_quests.size())) {
+ 			g_state.questScroll = std::max(0, int(g_quests.size()) - 1);
+ 		}
 diff --git a/plugin/src/ui.h b/plugin/src/ui.h
-index 1d99b6f..87d52d4 100644
+index 1d99b6f..e9d8f37 100644
 --- a/plugin/src/ui.h
 +++ b/plugin/src/ui.h
 @@ -36,7 +36,7 @@ namespace Ui
@@ -2135,7 +3003,16 @@ index 1d99b6f..87d52d4 100644
  	};
  	enum class Action
  	{
-@@ -173,6 +173,10 @@ namespace Ui
+@@ -102,6 +102,8 @@ namespace Ui
+ 	QuestEntry SelectedQuest();
+ 	bool WantsQuests();                                 // the Quests page is open: feed it with SetQuests
+ 	void SetQuests(std::vector<QuestEntry> a_quests);  // from the game's task thread
++	void ResetQuests();  // discard the previous save's displayed quest snapshot
++	void SetQuestStatus(std::string a_status);  // loading/unavailable text, not a false empty quest list
+ 
+ 	// ---- info apps (Character, Ship, Star map): label / value rows, optional bar, section headers ----
+ 	struct InfoRow
+@@ -173,6 +175,10 @@ namespace Ui
  	// the live pages shown or included by the open browser page ("@news", "@story:0001ABCD", "@here", ...); empty if
  	// none or no signal; feed each with SetWeb
  	std::vector<std::string> WantsWeb();
@@ -2170,6 +3047,149 @@ index 78f599e..c0dbf4c 100644
  		kSlider,     // number picker: text = label, value = line under it, target = link; "{n}" / "{total}" in both are
  		             // the picked number and number x unit; series = { min, max, start, unit }. Left / Right change it
  	};
+diff --git a/plugin/test/captain_quest_index_test.cpp b/plugin/test/captain_quest_index_test.cpp
+new file mode 100644
+index 0000000..a1eaacd
+--- /dev/null
++++ b/plugin/test/captain_quest_index_test.cpp
+@@ -0,0 +1,137 @@
++#include "captain_quest_index.h"
++
++#include <iostream>
++#include <sstream>
++#include <stdexcept>
++
++namespace CQ = CaptainQuestIndex;
++using Bytes = std::vector<unsigned char>;
++static unsigned checks = 0;
++static void Check(bool good, const char* text)
++{
++	if (!good) throw std::runtime_error(text);
++	++checks;
++}
++static void Put32(Bytes& data, std::size_t offset, std::uint32_t value)
++{
++	for (unsigned n = 0; n < 4; ++n) data[offset + n] = static_cast<unsigned char>(value >> (8 * n));
++}
++static void Append(Bytes& out, const Bytes& data) { out.insert(out.end(), data.begin(), data.end()); }
++static Bytes Sub(const char* type, const Bytes& data)
++{
++	Bytes out(6);
++	std::memcpy(out.data(), type, 4);
++	out[4] = static_cast<unsigned char>(data.size());
++	out[5] = static_cast<unsigned char>(data.size() >> 8);
++	Append(out, data);
++	return out;
++}
++static Bytes Text(const std::string& value)
++{
++	Bytes out(value.begin(), value.end());
++	out.push_back(0);
++	return out;
++}
++static Bytes Quest(const std::string& editor, std::uint32_t flags = 0)
++{
++	Bytes data = Sub("EDID", Text(editor));
++	Append(data, Sub("FULL", Text("Test quest")));
++	if (flags & 0x40000u) {
++		Bytes compressed(4 + compressBound(static_cast<uLong>(data.size())));
++		Put32(compressed, 0, static_cast<std::uint32_t>(data.size()));
++		uLongf size = static_cast<uLong>(compressed.size() - 4);
++		if (compress2(compressed.data() + 4, &size, data.data(), static_cast<uLong>(data.size()), Z_BEST_SPEED) != Z_OK) throw std::runtime_error("compression failed");
++		compressed.resize(4 + size);
++		data.swap(compressed);
++	}
++	Bytes out(24);
++	std::memcpy(out.data(), "QUST", 4);
++	Put32(out, 4, static_cast<std::uint32_t>(data.size()));
++	Put32(out, 8, flags);
++	Put32(out, 12, 0xFE012800);  // runtime prefix must never be assumed
++	Append(out, data);
++	return out;
++}
++static Bytes Group(const char* type, const Bytes& data)
++{
++	Bytes out(24);
++	std::memcpy(out.data(), "GRUP", 4);
++	Put32(out, 4, static_cast<std::uint32_t>(data.size() + 24));
++	std::memcpy(out.data() + 8, type, 4);
++	Append(out, data);
++	return out;
++}
++static Bytes Plugin(const Bytes& data)
++{
++	Bytes out(24);
++	std::memcpy(out.data(), "TES4", 4);
++	Append(out, data);
++	return out;
++}
++static bool Read(const Bytes& bytes, CQ::Names& names)
++{
++	const std::string data(bytes.begin(), bytes.end());
++	std::istringstream input(data, std::ios::binary);
++	return CQ::Read(input, bytes.size(), names);
++}
++
++int main()
++{
++	try {
++		Check(CQ::EditorID(Sub("EDID", Text("MQ101"))) == "MQ101", "ordinary EDID");
++		Check(CQ::EditorID(Sub("EDID", Text(""))).empty(), "empty EDID rejected");
++		Check(CQ::EditorID(Sub("EDID", Bytes{'b', 'a', 'd'})).empty(), "unterminated EDID rejected");
++		Check(CQ::EditorID(Sub("EDID", Bytes{'a', 0, 'b', 0})).empty(), "embedded zero rejected");
++		Check(CQ::EditorID(Sub("EDID", Bytes{'a', '\n', 0})).empty(), "control character rejected");
++		Check(CQ::EditorID(Sub("EDID", Text(std::string(CQ::kMaxEditorLength, 'a')))).size() == CQ::kMaxEditorLength, "maximum EDID accepted");
++		Check(CQ::EditorID(Sub("EDID", Text(std::string(CQ::kMaxEditorLength + 1, 'a')))).empty(), "oversized EDID rejected");
++		auto duplicate = Sub("EDID", Text("First")); Append(duplicate, Sub("EDID", Text("Second")));
++		Check(CQ::EditorID(duplicate).empty(), "duplicate EDID rejected");
++		auto trailing = Sub("EDID", Text("Quest")); trailing.push_back(0);
++		Check(CQ::EditorID(trailing).empty(), "truncated trailing subrecord rejected");
++		auto bounded = Sub("EDID", Text("Quest")); bounded[4] = 100;
++		Check(CQ::EditorID(bounded).empty(), "subrecord beyond payload rejected");
++		Bytes length(4); Put32(length, 0, 6);
++		auto extended = Sub("XXXX", length); Append(extended, Sub("EDID", Text("Quest")));
++		Check(CQ::EditorID(extended) == "Quest", "XXXX extended EDID accepted");
++		Check(CQ::EditorID(Sub("XXXX", length)).empty(), "dangling XXXX rejected");
++		Check(CQ::EditorID(Sub("XXXX", Bytes{1})).empty(), "wrong XXXX size rejected");
++
++		CQ::Names names;
++		Check(Read(Plugin(Group("QUST", Quest("MQ101"))), names), "normal plugin accepted");
++		Check(names == CQ::Names{"MQ101"}, "only quest EDID extracted");
++		Check(Read(Plugin(Group("QUST", Quest("DLCQuest", 0x40000u))), names), "compressed quest accepted");
++		Check(names.count("DLCQuest") == 1, "compressed EDID extracted");
++		Check(Read(Plugin(Group("QUST", Quest("MQ101"))), names) && names.size() == 2, "cross-plugin duplicates deduplicated");
++		Check(Read(Plugin(Group("QUST", Quest("Deleted", 0x20u))), names) && names.count("Deleted") == 0, "deleted quest skipped");
++		Check(Read(Plugin(Group("CELL", Quest("HiddenInCell"))), names) && names.count("HiddenInCell") == 0, "non-quest group skipped");
++		Check(Read(Plugin(Group("QUST", Group("QUST", Quest("Nested")))), names) && names.count("Nested") == 1, "bounded nested quest group accepted");
++		Check(Read(Plugin(Quest("Ungrouped")), names) && names.count("Ungrouped") == 1, "ungrouped quest accepted");
++		const auto before = names;
++		auto truncated = Plugin(Group("QUST", Quest("Truncated"))); truncated.pop_back();
++		Check(!Read(truncated, names) && names == before, "truncated plugin rejected atomically");
++		auto partial = Plugin(Quest("ShouldNotLeak")); partial.push_back(0);
++		Check(!Read(partial, names) && names == before, "valid prefix does not leak from malformed file");
++		auto badGroup = Plugin(Group("QUST", Quest("BadGroup"))); Put32(badGroup, 28, 12);
++		Check(!Read(badGroup, names), "short group size rejected");
++		auto badRecord = Plugin(Quest("BadRecord")); Put32(badRecord, 28, 0xFFFFFFFFu);
++		Check(!Read(badRecord, names), "overflowing record span rejected");
++		auto badCompressed = Plugin(Quest("BadZip", 0x40000u)); badCompressed.back() ^= 0xFF;
++		Check(!Read(badCompressed, names), "corrupt zlib data rejected");
++		auto badRawSize = Plugin(Quest("BadSize", 0x40000u)); Put32(badRawSize, 48, CQ::kMaxRecordBytes + 1);
++		Check(!Read(badRawSize, names), "decompression allocation bounded");
++		auto wrongRawSize = Plugin(Quest("Mismatch", 0x40000u)); Put32(wrongRawSize, 48, 1);
++		Check(!Read(wrongRawSize, names), "decompression size mismatch rejected");
++		auto wrongHeader = Plugin(Quest("WrongFile")); wrongHeader[0] = 'X';
++		Check(!Read(wrongHeader, names), "non-plugin header rejected");
++		Check(!Read(Bytes(23), names), "short file rejected");
++		Check(Read(Plugin({}), names), "valid plugin with no quests accepted");
++		Bytes deep = Quest("TooDeep"); for (unsigned i = 0; i < 18; ++i) deep = Group("QUST", deep);
++		Check(!Read(Plugin(deep), names), "recursion depth bounded");
++		Check(names == before, "all rejected files preserve previous catalogue");
++		std::cout << "Passed " << checks << " quest catalogue checks\n";
++	} catch (const std::exception& e) {
++		std::cerr << "FAIL after " << checks << " checks: " << e.what() << '\n';
++		return 1;
++	}
++}
 diff --git a/plugin/test/captain_takeoff_test.cpp b/plugin/test/captain_takeoff_test.cpp
 new file mode 100644
 index 0000000..cebac8e
@@ -2320,10 +3340,10 @@ index 0000000..cebac8e
 +	return g_failed ? 1 : 0;
 +}
 diff --git a/plugin/xmake.lua b/plugin/xmake.lua
-index 2b4cd28..f32bfd2 100644
+index 2b4cd28..c3a7287 100644
 --- a/plugin/xmake.lua
 +++ b/plugin/xmake.lua
-@@ -47,3 +47,10 @@ target("BatteryTest")
+@@ -47,3 +47,18 @@ target("BatteryTest")
      add_files("src/battery.cpp", "test/battery_test.cpp")
      add_includedirs("src")
      add_cxflags("/utf-8")
@@ -2333,4 +3353,12 @@ index 2b4cd28..f32bfd2 100644
 +    set_kind("binary")
 +    add_files("test/captain_takeoff_test.cpp")
 +    add_includedirs("src")
++    add_cxflags("/utf-8")
++
++-- Pure bounded ESM quest catalogue parsing tests; no game/SFSE runtime.
++target("CaptainQuestIndexTest")
++    set_kind("binary")
++    add_files("test/captain_quest_index_test.cpp")
++    add_includedirs("src")
++    add_packages("zlib")
 +    add_cxflags("/utf-8")
