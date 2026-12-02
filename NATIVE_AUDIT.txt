@@ -1,0 +1,187 @@
+CaptainControls 0.5.12 — patrol/undock native audit
+2026-12-02
+
+Scope and evidence
+------------------
+Audited the supplied Starfield.exe 1.16.244.0 and its matching
+versionlib-1-16-244-0.bin. PE timestamp 0x6A1E0C18; SizeOfImage 0x089C2000.
+All addresses below are RVAs, added to the loaded image base. They are NOT
+portable to another runtime. Production callers require the exact runtime,
+matching relocation addresses, current load epoch, and a serialized game task.
+
+Implementation: plugin/src/captain_patrol_native.h, with request-specific
+cancellation in plugin/src/captain_patrol_cancel.h. Stats/main own the save
+hook, command ordering, and player-facing state. No ship position is written.
+The two private markers are XMarker references; the ship follows real engine
+path requests between them. There is no deferred CF movement/path fallback.
+
+Verified operation bindings
+---------------------------
+Create private marker:
+  REL 118394 / 0x2079E10, ObjectReference.PlaceAtMe nonlatent implementation.
+  Real VM; non-null pointer-to-reference self; count 1; forcePersist=false;
+  initiallyDisabled=false; deleteWhenAble=true; by-value None offsets;
+  no alias; no navmesh snap. The None Variable is consumed by the native ABI.
+  Uses the existing XMarker static base, with no added plugin dependency.
+
+Read marker position and basis:
+  REL 116271 / 0x1FA78D0, GetSpacePosition/GetSpaceTransform inner reader.
+  Allocates a 16-byte position and 48-byte basis, with finite/orthonormal
+  validation. Pinned CommonLib's GetDistance binding is unusable (ID 0), so
+  it is not called.
+
+Convert ship into the marker's space-cell frame:
+  REL 57666 / 0x95F310, force supplied anchor cell=true.
+  Distance is computed only after both coordinates share this cell frame.
+
+Move private waypoint synchronously:
+  REL 118176 / 0x2062F50, final inner move operation used by native MoveTo's
+  completed functor. Signature: (ref, targetHandle*, cell, worldspace,
+  position*, angle*). Papyrus MoveTo REL 118385 / 0x2077B90 is latent and is
+  deliberately bypassed. Only the identity-checked STAT XMarker is moved.
+  Target handle uses runtime invalid sentinel REL 944496 / 0x61FAE90; this
+  marker cannot enter the player/home-ship relocation branches that use it.
+  Actual runtime CELL flags are +0x48 and worldspace +0x110; pinned CommonLib
+  CELL fields are stale here. Interior/space-cell worldspace is null.
+  Placement is read back immediately and must agree within one local unit.
+
+Acquire ship's autopilot:
+  REL 120140 / 0x212D230. Returns an already-owned reference; release exactly
+  once with REL 38742 / 0x384600. Same combat query as native ship path wrapper
+  (virtual slot 0x16B / byte offset 0xB58).
+
+Submit ship path synchronously:
+  REL 101198 / 0x1951100.
+  Signature: int32(pilot*, target*, speed, rotationSpeed, radius, hardRadius).
+  Returns request ID or -1. The Papyrus wrapper REL 114992 / 0x1F21180 is
+  latent; it is not called with a fabricated VM stack. The inner path builder
+  retains target identity (target FormID at request+0x1C8), so the target must
+  remain alive until owned cancellation/completion. It is not deleted
+  immediately after submission.
+
+Cancel exactly our current path:
+  REL 101832 / 0x1995020 obtains an owned controlled reference, which must
+  equal the freshly resolved expected ship.
+  REL 82026 / 0x12AA710 transfers {controller, lifetime}; native lifetime
+  cleanup subtracts 0x100000001 from lifetime-0x20 and calls REL 126666 /
+  0x24047A0 only when the prior pair was 0x100000001.
+  Controller+0x48 supplies the interface owner; REL 49356 / 0x688B60 queries
+  key REL 932341 / 0x5F9D100. Require IMovementSetGoal vtable REL 478894 /
+  0x4D92D68 and exact clear slot 4.
+  REL 134723 / 0x2708000 clears the current/pending movement synchronously.
+  The helper holds the engine's recursive write lock (REL 123863 /
+  0x22CC3D0; unlock REL 35983 / 0x2C45A0) across request comparison and clear.
+  It matches our returned ID to the current request in completion registry
+  REL 938947 / 0x61EE500 using lookup REL 37921 / 0x3499F0.
+  Another owner's active request is reported and left untouched. Completed,
+  cleared, unsupported, and owned-active states are distinguished.
+  EvaluatePackage is not used: its deferred reevaluation could interrupt a
+  subsequent controller. REL 135800 / 0x276CD10 merely notifies completion;
+  it is not a movement cancellation operation.
+
+Ship state/undock:
+  IsInSpace REL 63482 / 0xB58D50 requires its second bool argument; call
+  (ship,false), not a one-argument function pointer.
+  IsDocked REL 120230 / 0x2139810; IsLanded REL 119909 / 0x2119F60.
+  InstantUndock wrapper REL 114935 / 0x1F1C9D0 -> core REL 120228 /
+  0x2138E90. This is instant undocking, not a verified cinematic undock API.
+
+Manual-control guard:
+  GetSpaceshipPilot REL 119876 / 0x21159B0 returns Player only when Player's
+  actor flag at +0x37C has bit 0x10 set and Player.GetSpaceship(true) equals
+  this ship. Otherwise it returns the invisible ship AI from 0x212D230.
+  This is active control, not a permanent ship owner/crew assignment.
+  REL 119879 / 0x2115D00(actor,ship,bool enteringControl) explicitly toggles
+  that bit and the AI/control handoff. Enter-control 0x12AA9B0 calls it with
+  true; leave-control 0x12AABC0 calls it with false and restores the player
+  movement controller. The normal furniture-state transition at 0x1A048D9
+  invokes that leave-control path. Standing/walking after normal pilot-seat
+  exit should therefore not be rejected as manual piloting by this guard.
+  This check may conservatively include the seat/control transition itself.
+
+Marker ownership and save lifecycle
+----------------------------------
+Retained state stores identity values, not an owning native pointer. Every
+operation resolves afresh and checks runtime, epoch, exact pointer identity,
+form ID/type, and original base form. Navigation also checks original cell;
+cleanup deliberately does not require the marker to remain in that cell.
+Partial creation publishes each marker immediately to the owner, so failure
+or pre-save cleanup can see it. Only these exact created markers receive
+SetDelete(true). No plain-ID cleanup is attempted after loading another save.
+
+deleteWhenAble=true alone does not guarantee same-cell save/reload cleanup.
+SaveLoadEvent::kBegin is also insufficient: named/RequestSave paths can skip
+it. The audited common pre-serializer call is at 0x183C65D, original bytes
+E8 CE 01 00 00, calling REL 98623 / 0x183C830. Exact ABI:
+  bool(saveManager*, saveFileRecord*, int32 slot, uint32 flags).
+Ordinary manual, overwrite, auto, quick, exit, named, and Papyrus-request
+save dispatches converge here before game serialization. Earlier buffer
+creation opens/allocates the save; it does not yet serialize these references.
+Main-update route 0x18844B0 -> 0x18501B0 -> save dispatch, plus synchronous
+console/menu save callers, supports the game-task cleanup assumption.
+
+Stats installs only on matching original bytes, synchronously clears our
+owned path and marks our markers deleted before calling the original
+serializer exactly once, and gates new patrol dispatch for the full original
+call. A monotonically increasing save serial invalidates pending/planner work.
+Patrol must remain unavailable if this save hook cannot be verified.
+Deletion can leave ordinary deleted-reference tombstones in a save; this is
+not a claim of immediate physical reference reclamation.
+
+Coordinate interpretation
+-------------------------
+Route offsets are in the private anchor's local XYZ basis: X right, Y forward,
+Z up. Its XY circle follows the initial ship orientation and may therefore
+be tilted in world space. It is not a global horizontal or planetary orbit.
+The supplied runtime's space scale and official cell documentation are
+consistent with meter-sized local units (no Skyrim-style 69.99 conversion).
+A 2500-unit route is approximately a 2.5 km radius; actual turn shape and
+scale still require in-game confirmation. Markers move; the ship does not
+teleport. The engine may round, cut, or fail a waypoint according to flight
+and pathing behavior; the controller observes progress and stops on failure.
+
+Validation performed
+--------------------
+Native header: g++ C++23 with -Wall -Wextra -Werror, isolated RE/REL stubs,
+syntax and fail-closed contract checks passed after final removal of the dead
+CF MoveWaypoint formatter. The harness covers invalid runtime/epoch, no stale
+reference lookups, cleanup/invalidation, synchronous move rejection, finite
+geometry, and transform validation. It does not simulate the game engine.
+Command:
+  g++ -std=c++23 -Wall -Wextra -Werror \
+    -Iwork/flight_research/native_contract \
+    -Iwork/captain_v0.5.10/plugin/src \
+    work/flight_research/native_contract/contract.cpp \
+    -o work/flight_research/native_contract/contract
+  work/flight_research/native_contract/contract
+
+Cancellation author reports 245 strict portable contract checks passed.
+Pure patrol planner author reports 90 checks passed.
+Independent review confirmed MoveWaypoint's ABI, marker-only branch safety,
+CELL offsets, PlaceAtMe's non-null self wrapper, cell-independent cleanup,
+partial ownership publication, and controlled-reference/handle release.
+Stats save-hook harness is owned and reported separately by parent/UI agent.
+
+Limits
+------
+No Windows DLL build or live Starfield execution occurred in this Linux
+environment. Runtime ABI inspection and portable tests do not establish
+in-game stability, native path success, smooth turns, or conflict-free behavior
+with every flight mod. Only runtime 1.16.244 is supported by these bindings.
+The engine completion registry has no independent global map lock: all path
+operations must remain on the serialized game task. The arbiter lock protects
+its current-request comparison/clear, not unrelated registry writers.
+
+Primary documentation used
+--------------------------
+https://starfield.creationkit.bethesda.net/InstantUndock_-_SpaceshipReference
+https://starfield.creationkit.bethesda.net/PathToReference_-_SpaceshipReference
+https://starfield.creationkit.bethesda.net/PlaceAtMe_-_ObjectReference
+https://starfield.creationkit.bethesda.net/MoveTo_-_ObjectReference
+https://starfield.creationkit.bethesda.net/GetSpacePosition_-_ObjectReference
+https://starfield.creationkit.bethesda.net/GetSpaceTransform_-_ObjectReference
+https://starfield.creationkit.bethesda.net/Cells
+
+Detailed evidence remains in work/flight_research/*.txt and exact-runtime
+disassembly generated by native_audit.py. Do not copy full disassembly into
+user-facing release documentation.

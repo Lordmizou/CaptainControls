@@ -1,0 +1,59 @@
+Uploaded RELATIVISTIC Cruise Drive 1.1 - inspection
+
+Inspected the actual uploaded RELATIVISTIC_Cruise Drive 1.1.esm (1,575 bytes).
+SHA-256: b131c044ebba22d1db591daae2282f0d67315b9dbadcab3fd929f306281b0ea8
+Contents: TES4 header plus 19 GMST records. Master: Starfield.esm.
+There are no scripts, quests, conditions, or separate map/pad control paths.
+
+The file changes native cruise acceleration, distance thresholds, stage
+timing, boost and autopilot turning. It applies shared engine settings to
+cruise regardless of whether the map or Captain pad starts it.
+
+All values below were read from the uploaded file. The comparison values are
+the compiled-in defaults found in the supplied Starfield.exe constructors;
+they are NOT a measurement of the user's winning base-master/load-order values.
+The upload itself does not establish that the plugin is enabled or wins all
+its setting conflicts.
+
+SETTING                                                  MOD        EXE DEFAULT
+fMinSpaceCruiseOrbitalTimeToReachSeconds                   0          30
+fMaxSpaceCruiseOrbitalTimeToReachSeconds                   3600       60
+fSpaceCruiseTravelPingTimeSeconds                         100        30
+fCruiseStageTransitionLengthSeconds                       30         10
+fCruiseApprochOrbitalThresholdKM                          5000       1000
+fCruiseArrivalThresholdM                                 5000       5000
+fCruiseMaxNearOrbitalAccelerationMult                     2500       3000
+fCruiseStageNearPlanetDistanceKM                          20000      15000
+fCruiseMaxNearPlanetAccelerationMult                      7500       8000
+fCruiseStagePlanetAndMoonDistanceKM                       300000     300000
+fCruiseMaxOutsidePlanetAccelerationMult                   70000000   200000000
+fCruiseMaxOutsidePlanetDistanceToBeAtMaxAccelerationLS     0.1        2
+fCruiseMaxOutsidePlanetApprochDistLS                      30         50
+fCruiseMaxOutsidePlanetApprochDistToOrbitalLS              30         25
+fCruiseThrottleUpTimeToMaxSpeedSeconds                    1          1.5
+fCruiseBoostApproachDampening                             0.9        0.8
+fCruiseBoostMaxMult                                      1.05       1.15
+fCruiseAutopilotTurningSpeedMult                          2          0.25
+fCruiseAutopilotClampedSpeedTurningMult                   1.5        0.5
+
+Decimal values are rounded representations of their float32 payloads.
+The 3600-second maximum orbital parameter does not guarantee a one-hour trip.
+This file is not simply a universal speed increase: some acceleration/boost
+values decrease, others change spatial thresholds or turning behavior.
+
+YOUR LOGGED COMPARISON
+14:03:32.528 - map begins guarded free-roam cruise to Venus.
+14:06:18.852 - pad opens and applies the old input mask.
+14:06:34.522 - pad starts guarded cruise again, also to Venus.
+Both routes use native start ID 1016257 with the same fallback argument.
+Neither Captain nor the Starmap Cruise bridge writes a speed multiplier.
+
+Inference: the mod can contribute to different acceleration at different
+distances or cruise stages, so trips started three minutes apart can feel
+different. The logs contain no actual speed/position readings, so they do not
+prove the reason for the perceived difference. They also do not establish
+an inherent speed advantage for the pad.
+
+The pad stopping cruise has a separate, identified cause: its old FarTravel
+permission block. Captain 0.5.11a removes that interference. The RELATIVISTIC
+plugin is not modified by the Captain source update.

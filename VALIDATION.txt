@@ -1,0 +1,282 @@
+Captain Controls 0.5.12 - validation record
+
+SOURCE BASE
+Original commit: e9bd27f24543848160e1a718e527a834a78068b3
+CommonLibSF pin: d7a15706e86ec4c1f9423a5a33bc352d9f58c08e
+commonlib-shared pin: 9fbb74d628134ab4ea3a3cf5c0ed3f7eeabbd01d
+Runtime inspected: Starfield 1.16.244.
+Supplied executable timestamp: 0x6A1E0C18.
+Supplied executable image size: 0x089C2000.
+Address Library data: versionlib-1-16-244-0.bin.
+
+FINAL PACKAGING CHECKS
+PASS - git diff --check: no whitespace errors or conflict markers.
+PASS - All modified baseline files matched the original upstream index.
+PASS - Clean git apply --check and git apply against the original archive.
+PASS - All 26 patched files are byte-identical to the reviewed working source.
+PASS - Final source recheck: no source change after the clean roundtrip.
+PASS - captainnav.json parses; all 8 local pages and 19 Captain targets resolve
+       to retained/new handlers; all new commands have explicit-click tokens.
+PASS - The Windows ERROR macro cleanup remains in the final quest source.
+PASS - The obsolete deferred marker MoveTo formatter is absent.
+PASS - ZIP CRC, exact contents and contained-file SHA-256 integrity checked.
+Patch SHA-256: 5885cddf6bad34b6611a388f779ae3e83591eb9756624533dc00a154ac0d2e9d
+JSON SHA-256:  cf21d2f8708e7615ca7ed19f95359d3ad999feb670a545cfc065b9f15c886554
+PATCHED_SOURCE_SHA256.txt records all 26 patched-source hashes.
+SHA256SUMS.txt records the files contained in this release archive.
+The archive's separate SHA-256 receipt is retained alongside the ZIP.
+
+PURE CONTROLLER TESTS
+PASS - CaptainFlightHoldTest: 78 checks, zero failures.
+PASS - CaptainUndockTest: 20 checks passed.
+PASS - CaptainPatrolTest: 90 checks, zero failures, for the pure planner.
+
+Throttle coverage includes the five allowed settings; immediate first send;
+500 ms cadence; no catch-up bursts; pause/resume; epoch, ship and system
+identity; invalid-context cancellation; replacement generations; Release;
+no automatic rearming; invalid values; and clock reversal.
+
+Undock coverage includes the exact bounded ship-specific command, rejected
+zero identity and the three-stable-sample observation wrapper. The observer
+reuses the existing takeoff watcher and does not send or retry commands.
+
+Patrol's pure tests exercise route geometry, ownership tokens, arrival and
+scheduling decisions. They use arbitrary consistent engine units and fake
+observations. They do not prove native steering, coordinate scale, obstacle
+avoidance, orbital behavior or successful execution in Starfield.
+
+Previously completed unchanged-component tests:
+- CaptainQuestIndexTest: 34 checks passed; archived FTL.esm fixture yielded
+  12 quest editor IDs with zero rejected files.
+- CaptainTakeoffTest: 45 checks passed.
+These historical results are not described as new full-system validation.
+
+STANDALONE UI RENDERER
+Built the actual ui.cpp, web.cpp and lang.cpp with g++23 -O2. The harness used
+isolated Music/Gallery/Gamepad stubs and installed Linux fonts. It did not
+replace the renderer or mock its drawing functions.
+
+PASS - 13 before/after snapshots have identical RGBA pixels at 756 x 1332:
+  home, throttle, Engineering, quests, quest details, updated quests,
+  90/180/270-degree rotation, mirror, dim brightness, and the user's
+  180-degree / 0.880-aspect slate home and Engineering layouts.
+PASS - Cached glyph bitmaps exactly match fresh stb rasterization, including
+  Latin, Chinese and symbol samples at several fractional/integer sizes.
+PASS - Glyph cache eviction preserves the configured entry/byte limits and
+  correctly regenerates evicted glyphs.
+PASS - Padded output row bytes remain untouched.
+PASS - Identical live data does not dirty the rendered page.
+PASS - New input requests a fresh frame; rendering clears that request.
+PASS - New explicit flight actions issue a token that can be consumed once.
+PASS - A changed live status preserves the selected action.
+PASS - Changed quest text invalidates its cached layout.
+
+Illustrative local CPU timings from one run, milliseconds per Render call:
+  Case                              Before       After
+  User slate, unchanged page        10.035        0.166
+  User slate, home redraw           13.169        7.370
+  User slate, Engineering redraw    13.071        7.027
+  Forty-quest list redraw           22.851        8.175
+
+These timings include the standalone CPU rendering work only. They are not
+measurements of Windows/D3D execution or actual game FPS, and do not guarantee
+the same improvement on the user's machine. The 16 ms interaction interval is
+a scheduling target; GPU fences and game queue submissions still bound writes.
+
+ACTUAL-FUNCTION INTEGRATION HARNESSES
+PASS - Extracted CaptainOrderCurrent, ReleaseCaptainThrottle,
+TickCaptainThrottle and the delayed throttle branch directly from main.cpp.
+Compiled with g++23 -Wall -Wextra -Wpedantic -Werror, using fake external
+Stats/HUD/menu services and the production hold controller.
+
+Covered active and pending Release cancellation; a stale popped step cannot
+restart a hold; delayed dispatch; only one initial send; repeat spacing and
+no burst; hold while the pad is open; menu pause/resume; changed epoch and
+loading flag; ship/system mismatch; native refusal releasing the hold; no
+automatic restart; and replacement invalidating the old generation.
+
+Review found the existing 50 ms GameMenuOpen cache could briefly report the
+previous menu state. The dispatch path now performs an uncached menu check
+before a due repeat. The final function was re-extracted and its newly opened
+menu case passed with zero attempted native sends.
+
+PASS - Extracted the actual CaptainCheckUndock, CaptainExecuteUndock and
+delayed undock branch. Strict C++23 compilation used fake engine services.
+Covered exact one-shot command, already-undocked state, changed ship/epoch,
+loading, open pad/menu, absent ship, unavailable runtime, landed state and
+active cruise. A second stale delayed branch did not send a duplicate command.
+
+PASS - Extracted the actual Stats patrol owner, pre-save hook, hook installer,
+context guard and CaptainBeginPatrol functions directly from stats.cpp.
+73 checks passed after strict g++23 -O2 -Wall -Wextra -Wpedantic -Werror
+-pthread compilation. Engine-facing marker, path, memory and trampoline
+services were controlled fakes; the lifecycle functions themselves were the
+actual release source.
+
+Coverage includes cleanup before serialization; exact argument forwarding;
+true/false return preservation; one invocation of the original serializer;
+partially created markers; stale queued save-serial rejection; new explicit
+start after saving; nested save-depth handling; serializer, cancellation and
+logging exceptions; changed epoch; failed marker creation; concurrent marker
+creation and saving; the Stats mutex being released during the original;
+rejection of new starts during serialization; a newer flight owner remaining
+untouched; and exact-runtime/call-byte/readback hook validation.
+
+The first run found that an exception during path cancellation skipped marker
+deletion. CaptainEndPatrolLocked now always attempts owned-marker cleanup and
+forgets the route even when cancellation throws, and disables new patrols in
+that case. The real functions were re-extracted after this correction; all
+73 checks passed, including the formerly failing exception case.
+
+PASS - The actual main patrol handlers, queue branch, save-serial observer,
+StopCaptainPatrol and TickCaptainPatrol were extracted from the final source.
+81 checks passed under strict C++23 compilation with controlled clock/Stats/UI
+adapters. Coverage includes fresh-click tokens; stale/replayed start rejection;
+first waypoint and a complete 24-point loop; one request per leg; no catch-up
+burst; active and pending Stop; save/load changes at queue, begin, poll and
+active boundaries; ship/system changes; native rejection; stalled progress;
+another flight owner taking over; an open tablet retaining the route; and
+game menus pausing waypoint/deadline updates. The corrected final flow moves
+the waypoint and submits its native path in the same game task; polling does
+not submit paths after an intervening flight command.
+
+PASS - The production request-specific cancellation helper passed 245
+portable contract checks using controlled native services and memory fixtures.
+Coverage includes matching/request-replacement decisions, inactive/completed
+state, absent registration, malformed layouts, exact ship/runtime identity,
+epoch changes during lock or registry lookup, recursive lock balance and
+the transferred movement-handle/reference lifetime accounting.
+
+These harnesses verify integration decisions with controlled external state.
+They do not execute the Starfield runtime or establish in-game outcomes.
+
+EXACT-RUNTIME NATIVE EVIDENCE
+Throttle:
+  Name registration: SetForwardVelocity.
+  Wrapper ID 115010 -> RVA 0x01F220E0.
+  Engine setter ID 56989 -> RVA 0x00910620.
+  Audited wrapper signature:
+    void(void* vm, uint32_t stackID, void** ship, float fraction)
+
+The wrapper checks the fourth ABI argument in XMM3 against 0 and 1, loads the
+ship from [R8], moves the fraction to XMM1 and tail-calls the engine setter.
+The invalid-value path dereferences the VM for error reporting. The caller
+therefore permits only 0, 0.25, 0.5, 0.75 or 1 before calling with a null VM.
+It supplies a fresh locally held home-ship reference and rechecks the save
+epoch immediately before dispatch. The wrapper returns void, not a velocity
+measurement or success acknowledgement.
+
+Context bindings also checked against the exact runtime:
+  GetSpaceship       ID 119881 -> RVA 0x02116840.
+  IsSpaceshipLanded  ID 119909 -> RVA 0x02119F60.
+  IsSpaceshipDocked  ID 120230 -> RVA 0x02139810.
+  GetSpaceshipPilot  ID 119876 -> RVA 0x021159B0.
+  Cruise active     ID 1016812 -> RVA 0x02014500.
+GetSpaceshipPilot's player-return path checks the piloting-state bit and
+the current ship identity, supporting the manual-piloting release guard.
+
+Undock:
+  Registration names SpaceshipReference.InstantUndock.
+  Wrapper ID 114935 -> RVA 0x01F1C9D0.
+  The wrapper loads RCX from [R8] and tail-calls RVA 0x02138E90.
+  It takes the bound ship reference with no additional script argument.
+  Dispatch uses the engine console-CF route once:
+    <ship form ID>.cf "SpaceshipReference.InstantUndock"
+
+The native identity and no-extra-argument route are supported by the exact
+executable's registration and wrapper. Actual command effect is checked
+separately by the three-sample docking observer. No native return is treated
+as confirmed undocking; there is no automatic command retry.
+
+PATROL NATIVE INTEGRATION
+The planner produces a repeating 24-point circle of radius 2500 local space
+units, approximately 2.5 km. The start lies on the perimeter; the route plane
+is transformed by the anchor's initial basis, so it follows the starting ship
+orientation rather than global horizontal axes. Native path speed is 0.5,
+turning speed is 0.25, the native target radius is 75 units and planner arrival
+distance is 100 units. These are configuration values; physical movement and
+route scale have not been measured in-game here.
+
+Exact runtime bindings inspected and checked before use:
+  PlaceAtMe                  ID 118394 -> RVA 0x02079E10.
+  Ship into chosen cell      ID 57666  -> RVA 0x0095F310.
+  Space-position reader      ID 116271 -> RVA 0x01FA78D0.
+  Synchronous MoveTo core    ID 118176 -> RVA 0x02062F50.
+  Owned ship autopilot       ID 120140 -> RVA 0x0212D230.
+  Synchronous path request  ID 101198 -> RVA 0x01951100.
+  Movement goal Clear       ID 134723 -> RVA 0x02708000.
+  Serializer                ID 98623  -> RVA 0x0183C830.
+
+Two freshly spawned runtime XMarkers provide an anchor and a movable target.
+Partial ownership is published immediately. References are re-resolved by
+runtime form ID, exact current-session address, base identity and load epoch;
+navigation also checks the coordinate cell. Cleanup intentionally does not
+require that a marker remain in its original cell. The native position reader
+uses aligned 16-byte buffers. The ship is transformed into the same cell as
+the anchor before placement and distance checks.
+
+Marker movement calls the verified final MoveTo core synchronously with a
+resolved cell/position. It does not enqueue a latent Papyrus MoveTo operation.
+Path submission also calls the synchronous native implementation and records
+the returned request ID. Cancellation resolves the same ship/pilot and checks
+that request ID against the engine movement registry under its recursive
+write lock before clearing the goal. A newer owner's request is left intact;
+no deferred global EvaluatePackage reset is sent.
+
+All three operations are guarded by exact-runtime bindings and current load
+epoch. Higher-level checks cover home-ship identity, off-seat space flight,
+cruise/grav/landing/docking transitions, combat and competing flight orders.
+Stop cancels the route and cleans its markers without imposing a braking
+velocity. Selecting another Captain flight order releases the previous
+controller. Loaded saves never automatically rearm the route.
+
+PRE-SAVE LIFECYCLE
+The exact call at RVA 0x0183C65D contains E8 CE 01 00 00 and calls serializer
+RVA 0x0183C830. The runtime audit traced normal, quick, auto and scripted/named
+save routes to this serializer boundary, including routes that skip a
+SaveLoadEvent Begin notification. The hook verifies the original bytes and
+target before installation, then verifies its installed bytes for patrol
+availability.
+
+Before calling the original serializer, a save-depth gate blocks new patrol
+dispatch. Under the shared recursive patrol mutex, cleanup cancels the owned
+request and deletes owned markers. A save serial invalidates queued route
+starts; main observes that serial and clears its planner/pending state.
+Cleanup uses runtime/load-epoch validity independently of the save gate.
+The original serializer is always called, and the mutex is released before
+that call. RAII restores the save depth on ordinary return or C++ exception;
+nested saves keep dispatch gated until the outermost save completes.
+
+Every save attempt ends patrol; there is no automatic resume or durable
+marker registry. No marker is later deleted by a remembered form ID from a
+different loaded session. This avoids treating a recycled dynamic form ID as
+proof of ownership after a cold load. Native behavior remains experimental
+until the complete DLL is built on Windows and exercised in the game.
+
+PRESERVED IMPLEMENTATION AND USER EVIDENCE
+- The replacement quest catalogue remains in use; the unsafe raw global
+  form-table scanner is not restored. The user confirmed the quest list
+  appears with 0.5.11a.
+- Takeoff remains the targeted SpaceshipReference.TakeOff request followed
+  by observed arrival in space. The user previously confirmed the button
+  works; the earlier 0.5.10 log recorded three stable space samples.
+- The phone's input layer still excludes FastTravel, Takeoff, GravJump and
+  FarTravel. Read-only cruise status/diagnostics remain; this release does
+  not add an automatic cruise restart.
+- The ERROR macro cleanup after the Windows include remains in place.
+- FTL120 seconds/LY remains a separate existing overlay, not a Captain DLL
+  change or an implicit upgrade of the active FTL installation.
+
+NOT PERFORMED HERE
+- Full Windows/MSVC compilation of PhoneTest.dll.
+- Execution of the revised D3D screen writer inside Starfield.
+- In-game verification of this build's throttle hold, undock or patrol.
+- Measurement of actual ship velocity, actual game FPS or physical orbit.
+- Exhaustive compatibility testing with the user's installed mods.
+
+REFERENCE
+Original source: https://github.com/Stevenzsc/starfield-phone
+Documented velocity API:
+https://starfield.creationkit.bethesda.net/SetForwardVelocity_-_SpaceshipReference
+Native evidence above comes from the supplied exact executable and matching
+Address Library data. It is not inferred from source names alone.
