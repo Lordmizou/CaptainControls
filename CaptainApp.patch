@@ -371,7 +371,7 @@ index 13caedd..711c81e 100644
  namespace
  {
  	constexpr REL::ID kGetValue{ 118329 };
-@@ -753,6 +769,507 @@ namespace Stats
+@@ -753,6 +769,532 @@ namespace Stats
  		return out;
  	}
  
@@ -564,14 +564,28 @@ index 13caedd..711c81e 100644
 +		for (const auto& p : CaptainParts(record)) if (p.name == "GRV") return p.power;
 +		return -1;
 +	}
-+	static bool CaptainIdle(void* ship)
++	// v0.5.4: preserve all original gates and report the first failed check.
++	static std::string CaptainIdleError(void* ship)
 +	{
-+		if (!ship || reinterpret_cast<bool (*)(void*)>(REL::ID(119909).address())(ship) ||
-+		    reinterpret_cast<bool (*)(void*)>(REL::ID(120230).address())(ship)) return false;
++		if (!ship) return "Home ship not detected in space.";
++		if (reinterpret_cast<bool (*)(void*)>(REL::ID(119909).address())(ship))
++			return "Cruise blocked: native ship check 119909 is true.";
++		if (reinterpret_cast<bool (*)(void*)>(REL::ID(120230).address())(ship))
++			return "Cruise blocked: native ship check 120230 is true.";
 +		const RE::BSFixedString calcName{ "SpaceshipGravJumpCalculation" };
 +		using Lookup = RE::TESForm* (*)(const RE::BSFixedString*);
 +		const auto* calc = reinterpret_cast<Lookup>(REL::ID(47403).address())(&calcName);
-+		return calc && At<std::uint8_t>(calc, 0x2E) == 0x6D && Value(ship, 0x0000821D) == 0.0f && Value(ship, calc->GetFormID()) == 0.0f;
++		if (!calc || At<std::uint8_t>(calc, 0x2E) != 0x6D)
++			return "Cruise blocked: grav calculation actor value unavailable.";
++		const auto initiated = Value(ship, 0x0000821D);
++		if (initiated != 0.0f) return "Cruise blocked: grav initiated value = " + std::to_string(initiated);
++		const auto calculating = Value(ship, calc->GetFormID());
++		if (calculating != 0.0f) return "Cruise blocked: grav calculation value = " + std::to_string(calculating);
++		return {};
++	}
++	static bool CaptainIdle(void* ship)
++	{
++		return CaptainIdleError(ship).empty();
 +	}
 +	void CaptainObserveVisit()
 +	{
@@ -623,7 +637,13 @@ index 13caedd..711c81e 100644
 +		    used != int(id.size()) || (delta != 1 && delta != -1)) message = "Invalid power request.";
 +		else {
 +			auto* ship = CaptainAboard();
-+			if (!ship || FormID(ship) != expectedShip || !CaptainIdle(ship) || reinterpret_cast<bool (*)()>(REL::ID(1016812).address())()) message = "Power change refused: ship unavailable, jumping or cruising.";
++			if (!ship) message = "Power blocked: home ship not detected in space.";
++			else if (FormID(ship) != expectedShip) message = "Power blocked: ship changed; refresh Engineering.";
++			else if (const auto idleError = CaptainIdleError(ship); !idleError.empty()) {
++				message = idleError;
++				if (message.compare(0, 16, "Cruise blocked: ") == 0) message.replace(0, 16, "Power blocked: ");
++			}
++			else if (reinterpret_cast<bool (*)()>(REL::ID(1016812).address())()) message = "Power blocked: native cruise-active check is true.";
 +			else {
 +				CaptainRecord record(ship);
 +				const auto parts = CaptainParts(record);
@@ -642,6 +662,7 @@ index 13caedd..711c81e 100644
 +				}
 +			}
 +		}
++		REX::INFO("captain 0.5.5: power request expectedShip={:08X} component={} before={} delta={} result={}", expectedShip, name, before, delta, message);
 +		auto out = CaptainPowerStatus();
 +		out.push_back(Web::Note(message));
 +		return out;
@@ -658,7 +679,11 @@ index 13caedd..711c81e 100644
 +	std::string CaptainCheckCruise(std::uint32_t body, std::uint32_t& shipId, std::uint32_t& origin)
 +	{
 +		auto* ship = CaptainAboard();
-+		if (!ship || !CaptainIdle(ship)) return "Board your home ship in settled flight first.";
++		const auto idleError = CaptainIdleError(ship);
++		if (!idleError.empty()) {
++			REX::INFO("captain 0.5.5: cruise gate ship={:08X} body={:08X} reason={}", ship ? FormID(ship) : 0u, body, idleError);
++			return idleError;
++		}
 +		shipId = FormID(ship); origin = CaptainStar(ship);
 +		const auto* form = RE::TESForm::LookupByID(body);
 +		if (!origin || !form || At<std::uint8_t>(form,0x2E) != 0xBA || CaptainStarOf(body) != origin) return "Destination is not in the current system.";
