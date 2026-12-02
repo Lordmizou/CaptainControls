@@ -9,7 +9,7 @@
       "title": "Captain Command",
       "blocks": [
         {
-          "note": "LOCAL SHIP NETWORK // CAPTAIN CONTROLS 0.5.11a"
+          "note": "LOCAL SHIP NETWORK // CAPTAIN CONTROLS 0.5.12"
         },
         {
           "kv": [
@@ -29,6 +29,16 @@
           "link": "Take off",
           "to": "takeoff",
           "sub": "Ship launch order"
+        },
+        {
+          "link": "Undock",
+          "to": "undock",
+          "sub": "Release from a station or ship"
+        },
+        {
+          "link": "Patrol",
+          "to": "patrol",
+          "sub": "Fly a wide circle near your current position"
         },
         {
           "link": "Interstellar navigation",
@@ -97,39 +107,101 @@
       ]
     },
     "throttle": {
-      "title": "Throttle",
+      "title": "Throttle hold",
       "blocks": [
         {
-          "note": "Sets forward speed once, as a percentage of maximum speed. A pilot or autopilot may change it afterward. Available during normal space flight."
+          "include": "@cc:throttle-status"
         },
         {
-          "link": "0% — Stop request",
+          "note": "Maintain forward velocity while you move around the ship. Opening the pad keeps the hold active."
+        },
+        {
+          "link": "Hold 0% — Stop",
           "to": "@cc:throttle-go:0",
-          "sub": "Close pad and set speed once"
+          "sub": "Close pad and maintain this setting"
         },
         {
-          "link": "25% — Quarter ahead",
+          "link": "Hold 25% — Quarter ahead",
           "to": "@cc:throttle-go:25",
-          "sub": "Close pad and set speed once"
+          "sub": "Close pad and maintain this setting"
         },
         {
-          "link": "50% — Half ahead",
+          "link": "Hold 50% — Half ahead",
           "to": "@cc:throttle-go:50",
-          "sub": "Close pad and set speed once"
+          "sub": "Close pad and maintain this setting"
         },
         {
-          "link": "75% — Three quarters",
+          "link": "Hold 75% — Three quarters",
           "to": "@cc:throttle-go:75",
-          "sub": "Close pad and set speed once"
+          "sub": "Close pad and maintain this setting"
         },
         {
-          "link": "100% — Full ahead",
+          "link": "Hold 100% — Full ahead",
           "to": "@cc:throttle-go:100",
-          "sub": "Close pad and set speed once"
+          "sub": "Close pad and maintain this setting"
+        },
+        {
+          "link": "Release hold",
+          "to": "@cc:throttle-release",
+          "sub": "Return speed control to the ship; does not brake"
+        },
+        {
+          "note": "Cruise, grav jumps, docking, landing, manual piloting and loading a save release the hold. A game menu pauses it. The percentage is your requested setting."
         },
         {
           "link": "Back to Engineering",
           "to": "@cc:power-read"
+        }
+      ]
+    },
+    "undock": {
+      "title": "Undock",
+      "blocks": [
+        {
+          "include": "@cc:docking-status"
+        },
+        {
+          "note": "Instantly disconnect your docked home ship. This skips the normal undocking sequence. Be aboard your own ship before confirming."
+        },
+        {
+          "link": "Confirm instant undock",
+          "to": "@cc:undock-go",
+          "sub": "Close pad and release docking connections"
+        },
+        {
+          "link": "Cancel",
+          "to": "home"
+        }
+      ]
+    },
+    "patrol": {
+      "title": "Local patrol",
+      "blocks": [
+        {
+          "include": "@cc:patrol-status"
+        },
+        {
+          "note": "Fly a repeating circle with a 2.5 km radius near your starting position. Start from clear space while aboard your undocked home ship."
+        },
+        {
+          "link": "Start wide patrol",
+          "to": "@cc:patrol-go",
+          "sub": "Close pad and begin the circular route"
+        },
+        {
+          "link": "Stop patrol",
+          "to": "@cc:patrol-stop",
+          "sub": "Cancel the route and return control to the ship"
+        },
+        {
+          "note": "Saving stops patrol. Start it again when ready. Manual piloting, other flight orders, docking, landing and loading also end the route."
+        },
+        {
+          "note": "Stop patrol releases steering. Choose Throttle hold at 0% to hold the ship stopped."
+        },
+        {
+          "link": "Back to Captain",
+          "to": "home"
         }
       ]
     }
