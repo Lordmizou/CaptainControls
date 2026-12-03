@@ -8,15 +8,16 @@ index 0000000..94f3f7f
 +defaults/addons/ThirdPersonTablet/meshes/animtextdata/tables/graphs/*.agx binary
 diff --git a/defaults/addons/Followers/CAPTAIN_ADDON.json b/defaults/addons/Followers/CAPTAIN_ADDON.json
 new file mode 100644
-index 0000000..20b73bc
+index 0000000..791d564
 --- /dev/null
 +++ b/defaults/addons/Followers/CAPTAIN_ADDON.json
-@@ -0,0 +1,6 @@
+@@ -0,0 +1,7 @@
 +{
 +  "addon": "Followers",
-+  "captain_version": "0.5.25",
++  "captain_version": "0.5.26",
 +  "requires_core": "0.5.25",
-+  "format": 1
++  "format": 1,
++  "addon_version": "0.5.25"
 +}
 diff --git a/defaults/addons/Followers/README.txt b/defaults/addons/Followers/README.txt
 new file mode 100644
@@ -77,37 +78,57 @@ index 0000000..83e882a
 +}
 diff --git a/defaults/addons/Monitors/CAPTAIN_ADDON.json b/defaults/addons/Monitors/CAPTAIN_ADDON.json
 new file mode 100644
-index 0000000..d69532e
+index 0000000..1f47e2a
 --- /dev/null
 +++ b/defaults/addons/Monitors/CAPTAIN_ADDON.json
-@@ -0,0 +1,9 @@
+@@ -0,0 +1,26 @@
 +{
 +  "addon": "Monitors",
-+  "captain_version": "0.5.25",
-+  "requires_core": "0.5.25",
++  "captain_version": "0.5.26",
++  "requires_core": "0.5.26",
 +  "format": 1,
 +  "plugin": "CaptainMonitorPrototype.esm",
 +  "experimental": true,
-+  "display": "Dedicated monitor texture; separate from handheld"
++  "display": "Buildable wall console and small monitor; dedicated screen",
++  "addon_version": "0.5.26",
++  "wall_attachment_status": "configured",
++  "status": "configured assets; first in-game wall placement/render check required",
++  "wall_base_local_id": "0x801",
++  "wall_recipe_local_id": "0x802",
++  "wall_snap_template": {
++    "plugin": "Starfield.esm",
++    "form_id": "0x00178A4D",
++    "editor_id": "OutpostSnap_Generic_WallAttach01_180",
++    "node_id": "0x0002CB0E",
++    "node_rotation_xyz_degrees": [
++      0,
++      0,
++      0
++    ],
++    "source": "verified against user-installed master capture"
++  }
 +}
 diff --git a/defaults/addons/Monitors/CaptainMonitorPrototype.esm b/defaults/addons/Monitors/CaptainMonitorPrototype.esm
 new file mode 100644
-index 0000000000000000000000000000000000000000..72651ad1d3c7f437e66e5599de7ffe76ad46829b
+index 0000000000000000000000000000000000000000..052c8825f83c8d915771d147b7d7823fe31c2336
 GIT binary patch
-literal 413
-zcmZ8dyH3L}6g@#jVn7HsMt=b6#0FKH<^e%@R81;@#9}qBu$0(QY98HKDn>R|`VYXs
-zP$BU{`~pszFyO)Wea|^JapL0_0EVHz<~duyxnqxa@%(+;*8z+j7*=Qo`><%CC>NF#
-zs+8FrvCj4p6^ctiGr}GUR`Q$)rGuuI<Wg`Y%M+5aluxN*DG}_R(5d2gR2LAKak7V4
-z(Q?LFmUh`Z$51ccMxe3ag_hN+xt)zCqaW>=R^l~eYg5HvZ9;Rc+)9OGd-h?=IoQw`
-zl~PHyC>Ww)sH+%!te;+&YvAz{tM}ewwd`T=b{g5q)dtm_`2L@A(yT!c+5S<xyS>MC
-jqxnBpSMV8J-?uw8IWtKv587GM4#U-&t8-t}_Qv=HNTG3v
+literal 779
+zcmb7?%}T>S5XUE4!Gnk*ejN8Ef(U}A;#Zoq+LEND*`k6X(MAnyvn5FpZ(fQhh!5bw
+zzJq%3pn`ZP_z>QF4rjMnmEO!DyF0rx^Z(5Z&AUst0HA63OTYX8z-Hd8j=;@ZYi$Uv
+zgTtU1j&6^E;WZO42n`-45oa;DXf>6UG<X;!Jc_e~N5OFrdW^)(OMK#mb#l-OSlv5d
+zK4~@a_9P*v9%JN?hcRb9*t$zc!A-pADDYW*!H*k|!{|d`V?ro8hLMp1H>$PD2g=nA
+zT2zw7D$cLUfP%$VpybV>Iin=nJ%yEsCp<Z8`cTd}cnj-~&lh*?XMpo3=sc{Pb=oVi
+ze!pBc=}s?ep=Mb>_#_PjcG<M%Rcuw1-Ly#kxfa6U2nv>EW~4Zs((Q5OOO!JdkQr4&
+zNv<cFz<N)yv_7l}<-UcL#0avGJ)-@uhnGd9>Rz^AaK9=d;C}U&$aQEX1NPN42)0QT
+ziilW3POmEnIIFIdMg{mM>wnk=f7nDTuThv$&XrO`xrp;#Y8dEao`OTZpH}#f068le
+j_{`3Mm{cq=`Z=<Onw(P6#%_+H1t-JQsh;*#J{E4@F(u3i
 
 literal 0
 HcmV?d00001
 
 diff --git a/defaults/addons/Monitors/Materials/CaptainControls/CaptainMonitorScreen.mat b/defaults/addons/Monitors/Materials/CaptainControls/CaptainMonitorScreen.mat
 new file mode 100644
-index 0000000..1507ede
+index 0000000..2b90872
 --- /dev/null
 +++ b/defaults/addons/Monitors/Materials/CaptainControls/CaptainMonitorScreen.mat
 @@ -0,0 +1,280 @@
@@ -128,14 +149,14 @@ index 0000000..1507ede
 +        },
 +        {
 +          "Data": {
-+            "ID": "res:49614520:2C52D055:2891E6C6"
++            "ID": "res:1C112763:0005E42C:A169A592"
 +          },
 +          "Index": 0,
 +          "Type": "BSMaterial::BlenderID"
 +        },
 +        {
 +          "Data": {
-+            "ID": "res:F10F7FA7:382B7593:FE29A840"
++            "ID": "res:C6977C3C:0005CF44:A2251AD4"
 +          },
 +          "Index": 0,
 +          "Type": "BSMaterial::LayerID"
@@ -167,7 +188,7 @@ index 0000000..1507ede
 +          "Type": "BSComponentDB2::OuterEdge"
 +        }
 +      ],
-+      "ID": "res:49614520:2C52D055:2891E6C6",
++      "ID": "res:1C112763:0005E42C:A169A592",
 +      "Parent": "res:639F862C:0005D2BB:A77E9E1F"
 +    },
 +    {
@@ -181,14 +202,14 @@ index 0000000..1507ede
 +        },
 +        {
 +          "Data": {
-+            "ID": "res:1187CD15:2805C619:DBC97F93"
++            "ID": "res:C6977C4C:0005CF44:A2251AD4"
 +          },
 +          "Index": 0,
 +          "Type": "BSMaterial::MaterialID"
 +        },
 +        {
 +          "Data": {
-+            "ID": "res:D2C30028:F6007A48:DDD45D37"
++            "ID": "res:C6977C70:0005CF44:A2251AD4"
 +          },
 +          "Index": 0,
 +          "Type": "BSMaterial::UVStreamID"
@@ -201,7 +222,7 @@ index 0000000..1507ede
 +          "Type": "BSComponentDB2::OuterEdge"
 +        }
 +      ],
-+      "ID": "res:F10F7FA7:382B7593:FE29A840",
++      "ID": "res:C6977C3C:0005CF44:A2251AD4",
 +      "Parent": "res:68CD95B1:0005AE81:A06346EA"
 +    },
 +    {
@@ -215,7 +236,7 @@ index 0000000..1507ede
 +        },
 +        {
 +          "Data": {
-+            "ID": "res:F155171E:6DEFACB0:81615E14"
++            "ID": "res:C6977C59:0005CF44:A2251AD4"
 +          },
 +          "Index": 0,
 +          "Type": "BSMaterial::TextureSetID",
@@ -225,11 +246,11 @@ index 0000000..1507ede
 +      "Edges": [
 +        {
 +          "EdgeIndex": 0,
-+          "To": "res:F10F7FA7:382B7593:FE29A840",
++          "To": "res:C6977C3C:0005CF44:A2251AD4",
 +          "Type": "BSComponentDB2::OuterEdge"
 +        }
 +      ],
-+      "ID": "res:1187CD15:2805C619:DBC97F93",
++      "ID": "res:C6977C4C:0005CF44:A2251AD4",
 +      "Parent": "res:68CD9616:0005AE81:A06346EA"
 +    },
 +    {
@@ -311,11 +332,11 @@ index 0000000..1507ede
 +      "Edges": [
 +        {
 +          "EdgeIndex": 0,
-+          "To": "res:1187CD15:2805C619:DBC97F93",
++          "To": "res:C6977C4C:0005CF44:A2251AD4",
 +          "Type": "BSComponentDB2::OuterEdge"
 +        }
 +      ],
-+      "ID": "res:F155171E:6DEFACB0:81615E14",
++      "ID": "res:C6977C59:0005CF44:A2251AD4",
 +      "Parent": "res:68CD9647:0005AE81:A06346EA"
 +    },
 +    {
@@ -331,11 +352,11 @@ index 0000000..1507ede
 +      "Edges": [
 +        {
 +          "EdgeIndex": 0,
-+          "To": "res:F10F7FA7:382B7593:FE29A840",
++          "To": "res:C6977C3C:0005CF44:A2251AD4",
 +          "Type": "BSComponentDB2::OuterEdge"
 +        }
 +      ],
-+      "ID": "res:D2C30028:F6007A48:DDD45D37",
++      "ID": "res:C6977C70:0005CF44:A2251AD4",
 +      "Parent": "res:68CD95F1:0005AE81:A06346EA"
 +    }
 +  ],
@@ -393,201 +414,281 @@ index 0000000..1507ede
 +}
 diff --git a/defaults/addons/Monitors/Meshes/CaptainControls/CaptainMonitorPrototype.nif b/defaults/addons/Monitors/Meshes/CaptainControls/CaptainMonitorPrototype.nif
 new file mode 100644
-index 0000000000000000000000000000000000000000..4f81beb411ea22d8aa9fe72fe16a25ddaedf17ff
+index 0000000000000000000000000000000000000000..ce7f836a61f9f261901d7ed026d91867fb39a243
 GIT binary patch
 literal 8980
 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
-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
-O`C$2DswogOD*p@dKq>P8
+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
+Q{_TG*e@rz6f=1<k0J8Ba`v3p{
+
+literal 0
+HcmV?d00001
+
+diff --git a/defaults/addons/Monitors/Meshes/CaptainControls/CaptainWallConsole.nif b/defaults/addons/Monitors/Meshes/CaptainControls/CaptainWallConsole.nif
+new file mode 100644
+index 0000000000000000000000000000000000000000..68e78cfff781f04480009c384895fcf9b248ad3c
+GIT binary patch
+literal 8975
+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
+GsQf?b&pe9&
 
 literal 0
 HcmV?d00001
 
 diff --git a/defaults/addons/Monitors/README.txt b/defaults/addons/Monitors/README.txt
 new file mode 100644
-index 0000000..ad37c78
+index 0000000..e17f6a5
 --- /dev/null
 +++ b/defaults/addons/Monitors/README.txt
-@@ -0,0 +1,95 @@
-+Captain Controls 0.5.25 — optional world monitor prototype
-+=======================================================
+@@ -0,0 +1,79 @@
++CAPTAIN MONITORS 0.5.26 - BUILDABLE WALL CONSOLE
++==============================================
 +
-+This adds a separate Captain monitor that displays the same apps and pages as
-+the tablet on an actual object in the world. Approach within 2.5 metres and aim
-+at the monitor to open its controls. Use the same arrow keys, Enter and Backspace.
-+F7 or F8 dismisses the monitor; look away and back to use it again. Moving away,
-+looking away, opening a game menu, loading a save, or starting a flight action
-+ends monitor input. The first experiment uses a copied world data slate.
++REQUIRES CAPTAIN CONTROLS CORE 0.5.26
++The previous core recognizes the small slate only. Build and install the new
++core from the accompanying GitHub source update before testing the wall model.
 +
-+Install
-+-------
-+Install Captain Controls 0.5.25 first, then this optional addon as a separate MO2
-+mod. Enable CaptainMonitorPrototype.esm in the plugin list. Keep the existing
-+working StarPhone/PhoneTest installation. This addon now includes its own
-+emissive screen material and 760 x 1340 live texture, separate from the handheld.
-+Replace the older Monitors addon as well as updating the core DLL, then restart
-+the game. The addon contains a new plugin and its own model path. It does not replace a vanilla object or console.
++INSTALL
++Fully exit Starfield. In MO2, replace the previous Monitors addon with this one.
++Keep CaptainMonitorPrototype.esm enabled in the Plugins pane, and keep the
++original StarPhone installation enabled with the new Captain core overlay.
++Restart the game so the model and material load from the new addon.
 +
-+Manual test placement
-+---------------------
-+There is no workshop/build-menu entry in this prototype. Place one test monitor
-+with the console, using the form ID shown in your own load order:
++BUILD
++Open normal decoration/build mode in your ship, home, or outpost where the game
++allows building. Under Decorations, select Captain Wall Console and position it
++on a suitable wall. This first version costs no materials to build.
 +
-+    help "Captain Monitor" 4 ACTI
++The model is approximately 0.71 m wide by 0.52 m high, upright, with fixed
++collision. It uses the wall attachment template verified in your installed
++Starfield.esm. Its build orientation must still be checked in game. Do not
++apply the old setscale 4 / setangle x 90 instructions to this wall variant.
 +
-+Find the ACTI result named Captain Monitor. Note its full form ID, including
-+any zeroes, then run:
++USE
++Approach within 2.5 m and aim at the screen briefly. Use arrow keys, Enter and
++Backspace for the same Captain pages and actions as the small monitor.
++Looking away releases controls. F7/the configured open key or F8 dismisses the
++monitor until you look away and back. Opening decoration mode also releases
++monitor controls; finish placement, release held keys, and look away/back.
 +
-+    player.placeatme <that form ID> 1
++The world-monitor page and texture remain independent of the handheld tablet.
++All placed world monitors share that one world display/session. Each console
++does not have its own separate saved page. Unfocused consoles keep their last
++image, with live updates resuming when focused. Loading resets that session.
 +
-+Replace the bracketed text with the actual hexadecimal form ID; do not type the
-+brackets. This is a small plugin, so use the full ID printed by your game; do not
-+construct an ID from the local 0x800 or use another load order's ID.
-+If the search is empty, try help "Captain" 4 ACTI and check that this addon is
-+enabled in MO2's left pane and CaptainMonitorPrototype.esm is ticked in the
-+right-hand Plugins pane. ACTI help searches the display name, not this editor ID.
++EXISTING SMALL MONITOR
++The original small monitor keeps its plugin name, form ID, model and material.
++An existing placed small monitor remains supported; no replacement spawn is
++needed. This addon adds a separate wall object and does not replace vanilla
++ship consoles. Decoration is subject to the game's normal placement rules.
 +
-+The new panel appears at the player's position, so step back and look
-+down if it is not immediately visible.
++FIRST CHECK
++Build one console and leave decoration mode. Open a Captain page, look away,
++and verify normal controls return. Re-enter decoration and move the console.
++Open a different handheld page, then return to the console and check that its
++world-monitor page remains independent. Save/reload placement is an in-game
++check as well. If a stage fails, send its description and the new PhoneTest.log.
 +
-+To make the screen comfortable to test, open the console and click the new
-+Captain Monitor so its placed reference is selected. Verify that the selected
-+object is the monitor before changing it. Then try:
++IF THE BUILD ENTRY IS MISSING
++Check the core version and CaptainMonitorPrototype.esm first. A diagnostic
++console lookup is:
 +
-+    setscale 4
-+    setangle x 0
-+    setangle y 0
-+    modpos z 1
++    help "Captain Wall Console" 4 ACTI
 +
-+This enlarges only the selected reference and raises its origin one metre. The
-+default slate lies face-up; aim down at it for the first input/rendering test.
-+At scale 4 the body is about 0.71 x 0.52 metres and the active flat screen is about
-+0.49 x 0.45 metres. Scale 3 is a smaller alternative. The console retains your
-+selected reference while you adjust it.
++Use the full form ID printed by YOUR game if a manual test spawn is needed:
 +
-+For an upright panel, use "setangle x 90" and adjust its heading with
-+"setangle z <degrees>" while that same monitor is selected. Its front may face
-+away from you after rotation; walk around it or change the heading. Use further
-+small "modpos x", "modpos y" and "modpos z" adjustments to position the test
-+panel near a wall or console. These are manual placement controls; this version
-+does not automatically snap a panel into a ship interior or add it to decoration.
++    player.placeatme <full form ID> 1
 +
-+Once positioned, close the console, aim at the screen from within 2.5 metres,
-+and select a Captain page. Looking away releases the controls. All placed
-+prototype panels share one monitor display and remembered page, independent of
-+the handheld. Using the handheld does not write into the monitor texture. The
-+monitor keeps its last displayed image while unfocused; live updates resume when
-+you focus it. This version does not give each placed monitor a separate screen.
-+On return, normal pages restore selection/scroll after their fresh data arrives.
-+Old purchase confirmations and target-command pages return to a normal list so
-+they cannot replay an old action. Loading a save resets the remembered monitor
-+page and requests a neutral screen.
++Replace the bracketed text with that full hexadecimal ID, including zeroes.
++Do not construct a load-order ID from local 0x801. Prefer the normal build menu;
++a manually spawned object may not be registered as a workshop-built reference.
 +
-+What has been checked
-+---------------------
-+The generated plugin has one dedicated, scriptless ACTI. The copied NIF retains
-+the original body geometry, collision and transforms and points its face at the
-+dedicated CaptainMonitorScreen material/texture. The returned v3 geometry confirms the exact screen
-+UV window, and the monitor renderer uses its own orientation/insets so the full
-+page fits that face. Native focus and stale-input checks pass local fixtures.
-+
-+This is the first in-game test build for world monitors. Please check that the
-+physical panel renders upright and clearly, responds to navigation only while
-+aimed at, and releases controls when you look away. Live world rendering and
-+placement have not been tested inside Starfield by the build environment.
-+
-+Asset identifiers
-+-----------------
++IDENTIFIERS
 +Plugin: CaptainMonitorPrototype.esm
-+Base EditorID: CaptainMonitorPrototype
-+Base local form ID: 0x800 (the full load-order form ID varies)
-+Model: Meshes\CaptainControls\CaptainMonitorPrototype.nif
-+Screen material: Materials\CaptainControls\CaptainMonitorScreen.mat
-+Live texture: Textures\CaptainControls\CaptainMonitorScreen.dds (760 x 1340 RGBA8)
++Small monitor: local ACTI 0x800 / CaptainMonitorPrototype
++Wall console: local ACTI 0x801 / CaptainWallConsole
++Wall recipe: local COBJ 0x802 / co_CaptainWallConsole
++Category: Starfield.esm 0x00293ADF / OutpostCategoryDecorations
++Snap: Starfield.esm 0x00178A4D / OutpostSnap_Generic_WallAttach01_180
++The snap template's actual authored rotation is 0,0,0 despite its name.
++Model: Meshes\CaptainControls\CaptainWallConsole.nif
++Material: Materials\CaptainControls\CaptainMonitorScreen.mat
++Live texture: Textures\CaptainControls\CaptainMonitorScreen.dds
++
++VALIDATION
++Plugin records, captured snap identity, preserved small-monitor assets, model
++transforms, collision and input lifecycle have local validation. This is the
++first in-game test of the wall variant; rendering, automatic facing, placement
++and workshop move/remove behavior have not been playtested here.
 diff --git a/defaults/addons/Monitors/Textures/CaptainControls/CaptainMonitorScreen.dds b/defaults/addons/Monitors/Textures/CaptainControls/CaptainMonitorScreen.dds
 new file mode 100644
 index 0000000000000000000000000000000000000000..de51d33c5f753c68f7de6fc220b0bd1c3cceec5e
@@ -1179,15 +1280,16 @@ HcmV?d00001
 
 diff --git a/defaults/addons/RealFuel/CAPTAIN_ADDON.json b/defaults/addons/RealFuel/CAPTAIN_ADDON.json
 new file mode 100644
-index 0000000..340634e
+index 0000000..dff5155
 --- /dev/null
 +++ b/defaults/addons/RealFuel/CAPTAIN_ADDON.json
-@@ -0,0 +1,6 @@
+@@ -0,0 +1,7 @@
 +{
 +  "addon": "RealFuel",
-+  "captain_version": "0.5.25",
++  "captain_version": "0.5.26",
 +  "requires_core": "0.5.25",
-+  "format": 1
++  "format": 1,
++  "addon_version": "0.5.25"
 +}
 diff --git a/defaults/addons/RealFuel/README.txt b/defaults/addons/RealFuel/README.txt
 new file mode 100644
@@ -1252,14 +1354,14 @@ index 0000000..fd2e574
 +}
 diff --git a/defaults/addons/ThirdPersonTablet/CAPTAIN_ADDON.json b/defaults/addons/ThirdPersonTablet/CAPTAIN_ADDON.json
 new file mode 100644
-index 0000000..0dd9a90
+index 0000000..f609d4e
 --- /dev/null
 +++ b/defaults/addons/ThirdPersonTablet/CAPTAIN_ADDON.json
 @@ -0,0 +1,39 @@
 +{
 +  "addon": "ThirdPersonTablet",
 +  "addon_version": "0.5.24.1",
-+  "captain_version": "0.5.25",
++  "captain_version": "0.5.26",
 +  "requires_core": "0.5.24",
 +  "format": 1,
 +  "runtime": "1.16.244",
@@ -2261,7 +2363,7 @@ index 17941fc..f1d4bf2 100644
  		if (queue) queue->Release();
 diff --git a/plugin/src/captain_contact_cruise.cpp b/plugin/src/captain_contact_cruise.cpp
 new file mode 100644
-index 0000000..922a747
+index 0000000..b529128
 --- /dev/null
 +++ b/plugin/src/captain_contact_cruise.cpp
 @@ -0,0 +1,570 @@
@@ -2553,7 +2655,7 @@ index 0000000..922a747
 +            if (!Current(target,guard)) return "Save or system changed; contact Cruise cancelled.";
 +            ReadAt(out.cell.value,0x28,out.cellId);
 +            if (ambiguousStation || ambiguousMarker || !out.station.value || !out.marker.value) {
-+                REX::INFO("captain 0.5.25: station Cruise unresolved map={:08X} cell={:08X} refs={} station={} marker={} ambiguous-station={} ambiguous-marker={}",
++                REX::INFO("captain 0.5.26: station Cruise unresolved map={:08X} cell={:08X} refs={} station={} marker={} ambiguous-station={} ambiguous-marker={}",
 +                    target.id,out.cellId,collector.visited,out.station.value!=nullptr,out.marker.value!=nullptr,ambiguousStation,ambiguousMarker);
 +                if (ambiguousStation || ambiguousMarker)
 +                    return "This contact has more than one station or approach marker. Select the destination in the system map.";
@@ -2625,7 +2727,7 @@ index 0000000..922a747
 +        order.deadlineMs=now+TimeoutMs;
 +        order.initialRangeMetres=Range(heldHome,resolved.station.value,target.context);
 +        if (!Current(target)) { order={}; return "Save or system changed; contact Cruise cancelled."; }
-+        REX::INFO("captain 0.5.25: station Cruise resolved map={:08X} cell={:08X} station={:08X} marker={:08X} normalized={:08X} initial-range-m={}",
++        REX::INFO("captain 0.5.26: station Cruise resolved map={:08X} cell={:08X} station={:08X} marker={:08X} normalized={:08X} initial-range-m={}",
 +            target.id,order.cell,order.station,order.courseReference,order.course,order.initialRangeMetres);
 +        return {};
 +    }
@@ -2650,7 +2752,7 @@ index 0000000..922a747
 +            std::uint32_t observed=0;
 +            if (!ReadAt(reinterpret_cast<void*>(REL::ID(883585).address()),0,observed) || observed!=order.station)
 +                return Fail(order,"The game did not retain the selected station target.");
-+            REX::INFO("captain 0.5.25: station Cruise HUD target assigned station={:08X}",order.station);
++            REX::INFO("captain 0.5.26: station Cruise HUD target assigned station={:08X}",order.station);
 +        }
 +        if (!Current(order.target,guard)) return Fail(order,"Save or system changed; contact Cruise cancelled.");
 +        const auto active=reinterpret_cast<bool (*)()>(REL::ID(1016812).address())();
@@ -2675,7 +2777,7 @@ index 0000000..922a747
 +                    std::uint32_t cleared=0;
 +                    if (!Course(cleared) || cleared)
 +                        return Fail(order,"The previous Cruise course could not be cleared; activation cancelled.");
-+                    REX::INFO("captain 0.5.25: inactive station Cruise inherited course cleared previous={:08X}",inherited);
++                    REX::INFO("captain 0.5.26: inactive station Cruise inherited course cleared previous={:08X}",inherited);
 +                }
 +                if (!Current(order.target,guard)) return Fail(order,"Save or system changed; contact Cruise cancelled.");
 +                if (reinterpret_cast<bool (*)()>(REL::ID(1016812).address())())
@@ -2686,7 +2788,7 @@ index 0000000..922a747
 +                // just checked free-roam flight/idle/load state. No speed edit.
 +                reinterpret_cast<void (*)(bool)>(REL::ID(1016257).address())(!eligible);
 +                if (!Current(order.target,guard)) return Fail(order,"Save or system changed during Cruise activation.");
-+                REX::INFO("captain 0.5.25: station Cruise start ship={:08X} station={:08X} marker={:08X} course={:08X} fallback={}",
++                REX::INFO("captain 0.5.26: station Cruise start ship={:08X} station={:08X} marker={:08X} course={:08X} fallback={}",
 +                    order.ship,order.station,order.courseReference,order.course,!eligible);
 +            }
 +            return {State::Waiting,"Waiting for Cruise activation."};
@@ -2696,7 +2798,7 @@ index 0000000..922a747
 +        if (!Current(order.target,guard)) return Fail(order,"Save or system changed; contact Cruise cancelled.");
 +        if (order.courseSent) {
 +            if (current!=order.course) return Fail(order,"The game did not retain the requested station course.");
-+            REX::INFO("captain 0.5.25: station Cruise course acknowledged ship={:08X} station={:08X} marker={:08X} course={:08X}; travel not yet verified",
++            REX::INFO("captain 0.5.26: station Cruise course acknowledged ship={:08X} station={:08X} marker={:08X} course={:08X}; travel not yet verified",
 +                order.ship,order.station,order.courseReference,order.course);
 +            return {State::Confirmed,"Station Cruise course set. Checking the approach."};
 +        }
@@ -2714,7 +2816,7 @@ index 0000000..922a747
 +        if (!Current(order.target,guard)) return Fail(order,"Save or system changed; contact Cruise cancelled.");
 +        reinterpret_cast<SetFn>(REL::ID(1016246).address())(order.courseReference);
 +        if (!Current(order.target,guard)) return Fail(order,"Save or system changed during the Cruise course request.");
-+        REX::INFO("captain 0.5.25: station Cruise course requested ship={:08X} station={:08X} marker={:08X} expected-normalized={:08X}",
++        REX::INFO("captain 0.5.26: station Cruise course requested ship={:08X} station={:08X} marker={:08X} expected-normalized={:08X}",
 +            order.ship,order.station,order.courseReference,order.course);
 +        return {State::Waiting,"Waiting for the station course to lock."};
 +    }
@@ -2737,7 +2839,7 @@ index 0000000..922a747
 +    {
 +        if (!watch.order.ship) return {};
 +        auto finish=[&](std::string detail) {
-+            REX::INFO("captain 0.5.25: station Cruise outcome ship={:08X} station={:08X} marker={:08X} course={:08X} initial-range-m={} last-range-m={} best-range-m={} approach={}: {}",
++            REX::INFO("captain 0.5.26: station Cruise outcome ship={:08X} station={:08X} marker={:08X} course={:08X} initial-range-m={} last-range-m={} best-range-m={} approach={}: {}",
 +                watch.order.ship,watch.order.station,watch.order.courseReference,watch.order.course,
 +                watch.initialRangeMetres,watch.lastRangeMetres,watch.bestRangeMetres,watch.approachObserved,detail);
 +            watch={};
@@ -2820,7 +2922,7 @@ index 0000000..922a747
 +        if (!current) return finish("The station course was cleared. Cruise is still active."+rangeText);
 +        if (watch.approachObserved) {
 +            if (!wasApproaching)
-+                REX::INFO("captain 0.5.25: station Cruise approach observed station={:08X} initial-range-m={} current-range-m={}",
++                REX::INFO("captain 0.5.26: station Cruise approach observed station={:08X} initial-range-m={} current-range-m={}",
 +                    order.station,watch.initialRangeMetres,range);
 +            return {false,!wasApproaching,"Station approach observed; Cruise remains active."+rangeText};
 +        }
@@ -2828,7 +2930,7 @@ index 0000000..922a747
 +            const auto changed=!watch.delayReported;
 +            watch.delayReported=true;
 +            if (changed)
-+                REX::INFO("captain 0.5.25: station Cruise active without verified approach station={:08X} initial-range-m={} current-range-m={}",
++                REX::INFO("captain 0.5.26: station Cruise active without verified approach station={:08X} initial-range-m={} current-range-m={}",
 +                    order.station,watch.initialRangeMetres,range);
 +            return {false,changed,"Cruise is active; a station approach has not yet been verified."+rangeText};
 +        }
@@ -3105,7 +3207,7 @@ index 0000000..546930d
 +}
 diff --git a/plugin/src/captain_contacts.cpp b/plugin/src/captain_contacts.cpp
 new file mode 100644
-index 0000000..e2cfb77
+index 0000000..212304f
 --- /dev/null
 +++ b/plugin/src/captain_contacts.cpp
 @@ -0,0 +1,812 @@
@@ -3380,7 +3482,7 @@ index 0000000..e2cfb77
 +        {
 +            if (!ready.exchange(false,std::memory_order_acq_rel)) return;
 +            Invalidate(true);
-+            REX::ERROR("captain 0.5.25: starmap contact observer stopped after UI exception");
++            REX::ERROR("captain 0.5.26: starmap contact observer stopped after UI exception");
 +        }
 +        class MapHandler final : public RE::Scaleform::GFx::FunctionHandler
 +        {
@@ -3447,7 +3549,7 @@ index 0000000..e2cfb77
 +                        std::chrono::duration_cast<std::chrono::milliseconds>(now.time_since_epoch()).count())) return;
 +                    changed=cache.Get().revision!=previousRevision;
 +                }
-+                if (changed) REX::INFO("captain 0.5.25: contacts snapshot system={:08X} rows={} contacts={} truncated={}",
++                if (changed) REX::INFO("captain 0.5.26: contacts snapshot system={:08X} rows={} contacts={} truncated={}",
 +                    capture.map.system,collector.visited,contactCount,collector.truncated);
 +                const auto sequence=observationSerial.fetch_add(1,std::memory_order_acq_rel)+1;
 +                if (collector.travelRequest && Current(token)) {
@@ -3664,7 +3766,7 @@ index 0000000..e2cfb77
 +                if (ReadMapIdentity()!=map) { FinishTravel(TravelOutcome::MapChanged,version); return; }
 +                using PlotFn=void (*)(void*,std::uint32_t);
 +                reinterpret_cast<PlotFn>(REL::ID(94692).address())(menu.get(),plan.Target().id);
-+                REX::INFO("captain 0.5.25: contact stock route requested system={:08X} id={:08X} type={}",
++                REX::INFO("captain 0.5.26: contact stock route requested system={:08X} id={:08X} type={}",
 +                    plan.Target().system,plan.Target().id,plan.Target().bodyType);
 +                return;
 +            }
@@ -3744,7 +3846,7 @@ index 0000000..e2cfb77
 +        const auto* menus=SFSE::GetMenuInterface();
 +        auto* ui=RE::UI::GetSingleton();
 +        if (!Runtime() || !menus || !ui) {
-+            REX::WARN("captain 0.5.25: vanilla starmap contacts unavailable on this runtime");
++            REX::WARN("captain 0.5.26: vanilla starmap contacts unavailable on this runtime");
 +            return;
 +        }
 +        constexpr std::array<std::size_t,2> offsets{0x228,0x2A1};
@@ -3755,7 +3857,7 @@ index 0000000..e2cfb77
 +            std::uint8_t opcode=0; std::int32_t displacement=0;
 +            if (!ReadAt(reinterpret_cast<const void*>(base),offsets[i],opcode) || opcode!=0xE8 ||
 +                !ReadAt(reinterpret_cast<const void*>(base),offsets[i]+1,displacement)) {
-+                REX::WARN("captain 0.5.25: UI advance hook differs; contacts disabled");
++                REX::WARN("captain 0.5.26: UI advance hook differs; contacts disabled");
 +                return;
 +            }
 +            originals[i]=reinterpret_cast<AdvanceFn>(base+offsets[i]+5+displacement);
@@ -3784,7 +3886,7 @@ index 0000000..e2cfb77
 +            }
 +        }
 +        ready.store(true,std::memory_order_release);
-+        REX::INFO("captain 0.5.25: visible vanilla starmap contact observer ready");
++        REX::INFO("captain 0.5.26: visible vanilla starmap contact observer ready");
 +    }
 +    bool Available() { return ready.load(std::memory_order_acquire); }
 +    bool RefreshPaused() { return refreshPaused.load(std::memory_order_acquire); }
@@ -5931,7 +6033,7 @@ index 0000000..ca583b9
 +}
 diff --git a/plugin/src/captain_hud.cpp b/plugin/src/captain_hud.cpp
 new file mode 100644
-index 0000000..2a4b9cb
+index 0000000..6d823bf
 --- /dev/null
 +++ b/plugin/src/captain_hud.cpp
 @@ -0,0 +1,486 @@
@@ -6007,7 +6109,7 @@ index 0000000..2a4b9cb
 +        {
 +            if (status.exchange(value) != value && log) {
 +                char message[320];
-+                std::snprintf(message,sizeof(message),"captain 0.5.25: HUD %s (0x%08X)",Text(value),unsigned(error));
++                std::snprintf(message,sizeof(message),"captain 0.5.26: HUD %s (0x%08X)",Text(value),unsigned(error));
 +                log(message);
 +            }
 +        }
@@ -6665,7 +6767,7 @@ index 0000000..f409af2
 +}
 diff --git a/plugin/src/captain_landing.cpp b/plugin/src/captain_landing.cpp
 new file mode 100644
-index 0000000..0b0beb4
+index 0000000..dfca242
 --- /dev/null
 +++ b/plugin/src/captain_landing.cpp
 @@ -0,0 +1,990 @@
@@ -6849,7 +6951,7 @@ index 0000000..0b0beb4
 +            result = Result{kind, plan.target, std::move(message), reopen};
 +            active.store(false, std::memory_order_release);
 +            selfClosing.store(0, std::memory_order_release);
-+            REX::INFO("captain 0.5.25: landing result planet={:08X} kind={} {}", plan.target.planet,
++            REX::INFO("captain 0.5.26: landing result planet={:08X} kind={} {}", plan.target.planet,
 +                static_cast<unsigned>(kind), result->message);
 +        }
 +        void CloseIntent()
@@ -7153,7 +7255,7 @@ index 0000000..0b0beb4
 +            if (!RefreshObservedSites(cached, target, sites)) return;
 +            cached.note = sites.empty() ? "The last planet view offered no named landing sites. Choose a surface location or refresh." :
 +                "Landing sites retained from your last view of this planet. The game checks the destination again before landing.";
-+            REX::INFO("captain 0.5.25: retained landing sites planet={:08X} count={} from existing map; no navigation requested",
++            REX::INFO("captain 0.5.26: retained landing sites planet={:08X} count={} from existing map; no navigation requested",
 +                target.planet, sites.size());
 +        }
 +        bool DispatchNamed(const Request& plan, const Map& map)
@@ -7217,7 +7319,7 @@ index 0000000..0b0beb4
 +            using PermissionFn = bool (*)(std::uint32_t, bool, bool, RE::BSString*);
 +            if (!Current(plan) || ReadMap() != map) return false;
 +            if (!reinterpret_cast<PermissionFn>(REL::ID(1016672).address())(plan.target.planet, false, true, &nativeReason)) {
-+                REX::INFO("captain 0.5.25: native landing permission refused planet={:08X} {}", plan.target.planet, nativeReason.c_str());
++                REX::INFO("captain 0.5.26: native landing permission refused planet={:08X} {}", plan.target.planet, nativeReason.c_str());
 +                reason = "The game's current travel rules block landing. Check the starmap for the reason.";
 +                return false;
 +            }
@@ -7349,7 +7451,7 @@ index 0000000..0b0beb4
 +            RE::BSFixedString nativeReason;
 +            using CanFn = bool (*)(void*, RE::BSFixedString*);
 +            if (!reinterpret_cast<CanFn>(REL::ID(96248).address())(reinterpret_cast<void*>(provider), &nativeReason)) {
-+                REX::INFO("captain 0.5.25: native landing execution refused planet={:08X} {}", plan.target.planet, nativeReason.c_str());
++                REX::INFO("captain 0.5.26: native landing execution refused planet={:08X} {}", plan.target.planet, nativeReason.c_str());
 +                error = "The game's landing checks currently block this destination. Review the starmap.";
 +                return ExecuteOutcome::Blocked;
 +            }
@@ -7407,7 +7509,7 @@ index 0000000..0b0beb4
 +            }
 +            if (!Current(plan)) { Cancel(); return "Save or system changed; landing cancelled."; }
 +            queue->AddMessage(RE::BSFixedString{MapName}, RE::UI_MESSAGE_TYPE::kShow);
-+            REX::INFO("captain 0.5.25: landing map queued mode={} home={:08X} planet={:08X} site={:08X}",
++            REX::INFO("captain 0.5.26: landing map queued mode={} home={:08X} planet={:08X} site={:08X}",
 +                static_cast<unsigned>(mode), target.home, target.planet, plan.selected.handle);
 +            return {};
 +        }
@@ -7593,7 +7695,7 @@ index 0000000..0b0beb4
 +            if (!DispatchNamed(plan, map)) {
 +                Complete(plan, ResultKind::Failed, "The landing request could not verify this site. Select it in the starmap."); return;
 +            }
-+            REX::INFO("captain 0.5.25: native landing route selected planet={:08X} marker={:08X} {}",
++            REX::INFO("captain 0.5.26: native landing route selected planet={:08X} marker={:08X} {}",
 +                plan.target.planet, plan.selected.handle, plan.selected.name);
 +        }
 +    }
@@ -7639,7 +7741,7 @@ index 0000000..0b0beb4
 +        catch (...) {
 +            enabled.store(false, std::memory_order_release);
 +            Cancel();
-+            REX::ERROR("captain 0.5.25: landing bridge stopped after UI exception");
++            REX::ERROR("captain 0.5.26: landing bridge stopped after UI exception");
 +        }
 +    }
 +    std::optional<Result> TakeResult()
@@ -8299,10 +8401,10 @@ index 0000000..b9f1d5c
 +}
 diff --git a/plugin/src/captain_monitor.cpp b/plugin/src/captain_monitor.cpp
 new file mode 100644
-index 0000000..793fb5e
+index 0000000..145394e
 --- /dev/null
 +++ b/plugin/src/captain_monitor.cpp
-@@ -0,0 +1,211 @@
+@@ -0,0 +1,223 @@
 +#include "pch.h"
 +#include "captain_monitor.h"
 +
@@ -8402,16 +8504,27 @@ index 0000000..793fb5e
 +                LiveForm(player, 0x4B) ? player : nullptr;
 +        }
 +
-+        void* PanelBase()
++        using Bases = std::array<void*, 2>;
++
++        Bases PanelBases()
 +        {
-+            // ACTI discards its EditorID in this runtime. Resolve the optional
-+            // addon's sole base by its file and local ID on every sample; the
-+            // native checks the file is loaded and maps full/small/medium IDs.
-+            // No stock slate, display name or shared material is eligible.
++            // ACTI discards its EditorID in this runtime. Resolve only the
++            // addon's explicit slate/wall bases through its file and local
++            // IDs. Old addon installs may have only the slate; both are optional.
 +            const RE::BSFixedString file{Plugin};
-+            auto* form = reinterpret_cast<ModFormFn>(REL::ID(117382).address())(
-+                nullptr, 0, nullptr, BaseLocalFormID, &file);
-+            return LiveForm(form, 0x1E) ? form : nullptr;
++            constexpr std::array ids{BaseLocalFormID, WallLocalFormID};
++            Bases bases{};
++            for (std::size_t i = 0; i < ids.size(); ++i) {
++                auto* form = reinterpret_cast<ModFormFn>(REL::ID(117382).address())(
++                    nullptr, 0, nullptr, ids[i], &file);
++                if (LiveForm(form, 0x1E)) bases[i] = form;
++            }
++            return bases;
++        }
++
++        bool EligibleBase(const Bases& bases, void* base)
++        {
++            return base && (base == bases[0] || base == bases[1]);
 +        }
 +
 +        bool Has3D(void* ref)
@@ -8456,9 +8569,9 @@ index 0000000..793fb5e
 +        if (!stillCurrent || !stillCurrent(context) || !Bindings() ||
 +            !std::isfinite(maxDistance) || !(maxDistance > 0) || maxDistance > MaxDistance) return out;
 +
-+        auto* panelBase = PanelBase();
-+        out.installed = panelBase != nullptr;
-+        if (!panelBase || !stillCurrent(context)) return out;
++        const auto panelBases = PanelBases();
++        out.installed = panelBases[0] || panelBases[1];
++        if (!out.installed || !stillCurrent(context)) return out;
 +        auto* currentPlayer = Player();
 +        if (!currentPlayer || !stillCurrent(context)) return out;
 +        Owned player;
@@ -8469,7 +8582,7 @@ index 0000000..793fb5e
 +        if (!stillCurrent(context) || !Pick(handle) || !stillCurrent(context)) return out;
 +        const auto knownNoFocus = [&]() {
 +            std::uint32_t freshHandle = 0;
-+            if (stillCurrent(context) && Player() == player.value && PanelBase() == panelBase &&
++            if (stillCurrent(context) && Player() == player.value && PanelBases() == panelBases &&
 +                LiveForm(player.value, 0x4B) && Pick(freshHandle) && freshHandle == handle && stillCurrent(context))
 +                out.available = true;
 +            return out;
@@ -8483,7 +8596,8 @@ index 0000000..793fb5e
 +        if (!stillCurrent(context) || Player() != player.value || !ReadAt(panel.value, 0x2E, type) ||
 +            (type != 0x4A && type != 0x4B) || !LiveForm(panel.value, type, &reference) ||
 +            !ReadAt(panel.value, 0x98, actualBase) || !actualBase) return out;
-+        if (type != 0x4A || actualBase != panelBase) return knownNoFocus();
++        if (type != 0x4A || !EligibleBase(panelBases, actualBase)) return knownNoFocus();
++        auto* panelBase = actualBase;
 +        void* playerCell = nullptr;
 +        void* panelCell = nullptr;
 +        if (!ReadAt(player.value, 0xB0, playerCell) || !playerCell ||
@@ -8495,7 +8609,7 @@ index 0000000..793fb5e
 +        if (distance > maxDistance) return knownNoFocus();
 +
 +        std::uint32_t currentHandle = 0, currentReference = 0;
-+        if (Player() != player.value || PanelBase() != panelBase || !LiveForm(player.value, 0x4B) ||
++        if (Player() != player.value || PanelBases() != panelBases || !LiveForm(player.value, 0x4B) ||
 +            !Panel(panel.value, panelBase, &currentReference) || currentReference != reference ||
 +            !SameCell(player.value, panel.value) || !Pick(currentHandle) || currentHandle != handle ||
 +            !stillCurrent(context)) return out;
@@ -8516,10 +8630,10 @@ index 0000000..793fb5e
 +}
 diff --git a/plugin/src/captain_monitor.h b/plugin/src/captain_monitor.h
 new file mode 100644
-index 0000000..e3c82d3
+index 0000000..4514892
 --- /dev/null
 +++ b/plugin/src/captain_monitor.h
-@@ -0,0 +1,36 @@
+@@ -0,0 +1,37 @@
 +#pragma once
 +
 +#include <cstdint>
@@ -8530,6 +8644,7 @@ index 0000000..e3c82d3
 +{
 +    inline constexpr const char* Plugin = "CaptainMonitorPrototype.esm";
 +    inline constexpr std::uint32_t BaseLocalFormID = 0x800;
++    inline constexpr std::uint32_t WallLocalFormID = 0x801;
 +    inline constexpr float MaxDistance = 2.5f;
 +    using Current = bool (*)(std::uint64_t);
 +
@@ -8625,7 +8740,7 @@ index 0000000..9523191
 +}
 diff --git a/plugin/src/captain_orbit.cpp b/plugin/src/captain_orbit.cpp
 new file mode 100644
-index 0000000..57f2195
+index 0000000..63f7beb
 --- /dev/null
 +++ b/plugin/src/captain_orbit.cpp
 @@ -0,0 +1,419 @@
@@ -9039,7 +9154,7 @@ index 0000000..57f2195
 +            if (summary!=lastSummary) {
 +                lastSummary=summary;
 +                const auto stations=std::count_if(out.entries.begin(),out.entries.end(),[](const Entry& entry){return entry.kind==Kind::Station;});
-+                REX::INFO("captain 0.5.25: orbit home={:08X} planet={:08X} cells={} candidates={} ships={} stations={} partial={} positioned={} homePosition={} homeAxes={} unavailablePositions={} rangeMismatches={}",
++                REX::INFO("captain 0.5.26: orbit home={:08X} planet={:08X} cells={} candidates={} ships={} stations={} partial={} positioned={} homePosition={} homeAxes={} unavailablePositions={} rangeMismatches={}",
 +                    home.id,planet,cells.count,collector.count,out.entries.size()-static_cast<std::size_t>(stations),stations,out.truncated,positioned,homePosition,homeAxes,unavailablePositions,rangeMismatches);
 +            }
 +            return out;
@@ -11904,7 +12019,7 @@ index 0000000..26bb561
 +}
 diff --git a/plugin/src/captain_transit.cpp b/plugin/src/captain_transit.cpp
 new file mode 100644
-index 0000000..c4b87ea
+index 0000000..e6bd772
 --- /dev/null
 +++ b/plugin/src/captain_transit.cpp
 @@ -0,0 +1,346 @@
@@ -12226,7 +12341,7 @@ index 0000000..c4b87ea
 +        if (!guard.Current()) return {};
 +        if (cached.phase != result.phase || cached.epoch != result.epoch || cached.reliable != result.reliable ||
 +            cached.destination != result.destination) {
-+            REX::INFO("captain 0.5.25: TRANSIT installed={} reliable={} phase={} epoch={} destination={:08X} remaining={} detail={}",
++            REX::INFO("captain 0.5.26: TRANSIT installed={} reliable={} phase={} epoch={} destination={:08X} remaining={} detail={}",
 +                result.installed, result.reliable, static_cast<int>(result.phase), result.epoch, result.destination,
 +                result.remainingSeconds.value_or(-1), result.detail);
 +        }
@@ -14013,7 +14128,7 @@ index 991f3d4..064faa9 100644
  			{ "飞船中继", "Ship relay" },
  			{ "城市网络", "City network" },
 diff --git a/plugin/src/main.cpp b/plugin/src/main.cpp
-index 376e2bd..67076b2 100644
+index 376e2bd..3746631 100644
 --- a/plugin/src/main.cpp
 +++ b/plugin/src/main.cpp
 @@ -32,17 +32,35 @@
@@ -14254,13 +14369,13 @@ index 376e2bd..67076b2 100644
 +		auto* operations = RE::SaveLoadEvent::GetEventSource();
 +		auto* loaded = RE::TESLoadGameEvent::GetEventSource();
 +		if (!operations || !loaded) {
-+			REX::ERROR("captain 0.5.25: save-load observers unavailable; remote flight orders disabled");
++			REX::ERROR("captain 0.5.26: save-load observers unavailable; remote flight orders disabled");
 +			return;
 +		}
 +		operations->RegisterSink(&g_captainSaveLoadSink);
 +		loaded->RegisterSink(&g_captainLoadedSink);
 +		g_captainLoadObserversReady = true;
-+		REX::INFO("captain 0.5.25: save-load observers ready");
++		REX::INFO("captain 0.5.26: save-load observers ready");
 +	}
 +	bool CaptainOrderCurrent(std::uint64_t epoch)
 +	{
@@ -14277,7 +14392,7 @@ index 376e2bd..67076b2 100644
 +		g_captainThrottlePercent = -1;
 +		std::erase_if(g_steps, [](const Step& step) { return step.binding == kStepCaptainThrottle; });
 +		g_captainThrottleDetail = detail;
-+		if (active) REX::INFO("captain 0.5.25: THROTTLE hold released after {} updates: {}", g_captainThrottleDispatches, detail);
++		if (active) REX::INFO("captain 0.5.26: THROTTLE hold released after {} updates: {}", g_captainThrottleDispatches, detail);
 +		g_captainThrottleDispatches = 0;
 +	}
 +	std::string StopCaptainPatrol(CaptainPatrol::StopReason reason, const std::string& detail, bool forget = false)
@@ -14296,7 +14411,7 @@ index 376e2bd..67076b2 100644
 +		if (active || reason == CaptainPatrol::StopReason::Released ||
 +		    reason == CaptainPatrol::StopReason::FlightUnavailable || reason == CaptainPatrol::StopReason::PathFailed || outcome != detail)
 +			g_captainPatrolDetail = outcome;
-+		if (active) REX::INFO("captain 0.5.25: PATROL stopped: {}", outcome);
++		if (active) REX::INFO("captain 0.5.26: PATROL stopped: {}", outcome);
 +		return outcome;
 +	}
 +	std::string StopCaptainFollow(const std::string& detail, bool forget = false)
@@ -14312,7 +14427,7 @@ index 376e2bd..67076b2 100644
 +		}
 +		bool released = false;
 +		const auto result = Stats::CaptainStopFollow(forget, &released, active ? detail : std::string{});
-+		if (active) REX::INFO("captain 0.5.25: follow release confirmed={}: {} {}", released, detail, result);
++		if (active) REX::INFO("captain 0.5.26: follow release confirmed={}: {} {}", released, detail, result);
 +		return released ? std::string{} : result.empty() ? "The previous autopilot path could not be released. Retry Stop autopilot." : result;
 +	}
 +	void ClearCaptainFlightOrders(const char* reason)
@@ -14358,12 +14473,12 @@ index 376e2bd..67076b2 100644
 +		g_captainLandingDetail.clear();
 +		g_captainPadChecks = 0;
 +		Ui::ClearCaptainCommand();
-+		if (active || removed) REX::INFO("captain 0.5.25: pending orders/checks cleared: {}", reason);
++		if (active || removed) REX::INFO("captain 0.5.26: pending orders/checks cleared: {}", reason);
 +	}
  
  	// last successful open / close; the next one waits until its animation is over
  	constexpr auto                        kActionGap = std::chrono::milliseconds(2500);
-@@ -366,7 +654,7 @@ namespace
+@@ -366,17 +654,18 @@ namespace
  	// A game menu that takes the controls is up (pause menu, console, ...). The phone ignores its keys and buttons
  	// then: B closes the pause menu and must not also put the phone away (the engine refuses the close while the menu
  	// is up, which looked like a stale phone and gave the controls back with the phone still in hand).
@@ -14372,7 +14487,11 @@ index 376e2bd..67076b2 100644
  	{
  		static const RE::BSFixedString kMenus[] = { "PauseMenu", "Console", "MessageBoxMenu", "LoadingMenu", "DataMenu",
  			"InventoryMenu", "MainMenu", "PhotoModeMenu", "DialogueMenu", "BarterMenu", "ContainerMenu",
-@@ -376,7 +664,7 @@ namespace
+ 			"SpaceshipEditorMenu", "SleepWaitMenu", "PickpocketMenu", "LockpickingMenu", "SecurityMenu", "FavoritesMenu",
+-			"GalaxyStarMapMenu", "WorkshopMenu", "SkillsMenu", "StatusMenu", "LevelUpMenu", "BookMenu", "TerminalMenu",
++			"GalaxyStarMapMenu", "WorkshopMenu", "WorkshopBuilderMenu", "WorkshopQuickMenu",
++			"WorkshopTargetMenu", "Workshop_BlueprintMenu", "SkillsMenu", "StatusMenu", "LevelUpMenu", "BookMenu", "TerminalMenu",
+ 			"MonocleMenu" };
  		static auto next = std::chrono::steady_clock::time_point{};
  		static bool open = false;
  		const auto  now = std::chrono::steady_clock::now();
@@ -14381,7 +14500,7 @@ index 376e2bd..67076b2 100644
  		next = now + std::chrono::milliseconds(50);
  		open = false;
  		if (auto* ui = RE::UI::GetSingleton()) {
-@@ -390,6 +678,226 @@ namespace
+@@ -390,6 +679,226 @@ namespace
  		return open;
  	}
  
@@ -14421,10 +14540,10 @@ index 376e2bd..67076b2 100644
 +		++g_captainThrottleDispatches;
 +		if (g_captainThrottleDispatches == 1) {
 +			g_captainThrottleDetail = "Holding " + std::to_string(order.percent) + "%";
-+			REX::INFO("captain 0.5.25: THROTTLE hold started ship={:08X} target={}pct interval=500ms", order.ship, order.percent);
++			REX::INFO("captain 0.5.26: THROTTLE hold started ship={:08X} target={}pct interval=500ms", order.ship, order.percent);
 +			Stats::HudNotify("Throttle hold: " + std::to_string(order.percent) + "%.");
 +		} else if (g_captainThrottleDispatches % 60 == 0) {
-+			REX::INFO("captain 0.5.25: THROTTLE hold ongoing ship={:08X} target={}pct updates={}", order.ship, order.percent, g_captainThrottleDispatches);
++			REX::INFO("captain 0.5.26: THROTTLE hold ongoing ship={:08X} target={}pct updates={}", order.ship, order.percent, g_captainThrottleDispatches);
 +		}
 +	}
 +
@@ -14474,10 +14593,10 @@ index 376e2bd..67076b2 100644
 +			++g_captainPatrolLegs;
 +			g_captainPatrolDetail = "Patrolling";
 +			if (g_captainPatrolLegs == 1) {
-+				REX::INFO("captain 0.5.25: PATROL started ship={:08X} radius=2500-space-units speed=0.5", order.ship);
++				REX::INFO("captain 0.5.26: PATROL started ship={:08X} radius=2500-space-units speed=0.5", order.ship);
 +				Stats::HudNotify("Local patrol started.");
 +			} else if (order.waypoint == 0) {
-+				REX::INFO("captain 0.5.25: PATROL lap {} ship={:08X}", g_captainPatrol.Laps() + 1, order.ship);
++				REX::INFO("captain 0.5.26: PATROL lap {} ship={:08X}", g_captainPatrol.Laps() + 1, order.ship);
 +			}
 +		}
 +		const auto result = g_captainPatrol.TickDistance(Context::Ready, order.ship, order.star, epoch,
@@ -14518,7 +14637,7 @@ index 376e2bd..67076b2 100644
 +		next = now + std::chrono::milliseconds(500);
 +		const auto error = Stats::CaptainPollFollow();
 +		if (!error.empty()) {
-+			REX::INFO("captain 0.5.25: autopilot result: {}", error);
++			REX::INFO("captain 0.5.26: autopilot result: {}", error);
 +			Stats::HudNotify(error);
 +		}
 +	}
@@ -14541,10 +14660,10 @@ index 376e2bd..67076b2 100644
 +		if (!CaptainOrderCurrent(g_captainUndockWatch.Epoch())) { g_captainUndockWatch.Reset(); return; }
 +		const auto result = g_captainUndockWatch.Observe(observation, g_captainLoadEpoch.load(std::memory_order_acquire), now);
 +		if (result == CaptainUndock::Result::Confirmed) {
-+			REX::INFO("captain 0.5.25: UNDOCK observed ship {:08X} undocked (3 stable samples)", ship);
++			REX::INFO("captain 0.5.26: UNDOCK observed ship {:08X} undocked (3 stable samples)", ship);
 +			Stats::HudNotify("Home ship is undocked.");
 +		} else if (result == CaptainUndock::Result::TimedOut) {
-+			REX::WARN("captain 0.5.25: UNDOCK not confirmed within 60 seconds");
++			REX::WARN("captain 0.5.26: UNDOCK not confirmed within 60 seconds");
 +			if (!GameMenuOpen()) Stats::HudNotify("Undock was not confirmed.");
 +		}
 +	}
@@ -14553,8 +14672,8 @@ index 376e2bd..67076b2 100644
 +	{
 +		if (g_captainLoadingSave.load(std::memory_order_acquire) || GameMenuOpen()) return;
 +		const auto state = Stats::CaptainReadCruiseState();
-+		if (state.available) REX::INFO("captain 0.5.25: PAD cruise {} open={} active={} course={:08X}", phase, g_open, state.active, state.course);
-+		else REX::INFO("captain 0.5.25: PAD cruise {} status unavailable", phase);
++		if (state.available) REX::INFO("captain 0.5.26: PAD cruise {} open={} active={} course={:08X}", phase, g_open, state.active, state.course);
++		else REX::INFO("captain 0.5.26: PAD cruise {} status unavailable", phase);
 +	}
 +	void ObserveCaptainPadCruise()
 +	{
@@ -14581,7 +14700,7 @@ index 376e2bd..67076b2 100644
 +			if (GameMenuOpen() || g_captainLoadingSave.load(std::memory_order_acquire)) detail = "game menu or save load active";
 +			else state = Stats::CaptainObserveTakeoff(ship, detail);
 +			if (detail != g_captainTakeoffLastDetail) {
-+				REX::INFO("captain 0.5.25: TAKEOFF observation ship={:08X}: {}", ship, detail);
++				REX::INFO("captain 0.5.26: TAKEOFF observation ship={:08X}: {}", ship, detail);
 +				g_captainTakeoffLastDetail = std::move(detail);
 +			}
 +		}
@@ -14590,25 +14709,25 @@ index 376e2bd..67076b2 100644
 +		if (!CaptainOrderCurrent(g_captainTakeoffWatch.Epoch())) {
 +			g_captainTakeoffWatch.Reset();
 +			g_captainTakeoffLastDetail.clear();
-+			REX::INFO("captain 0.5.25: TAKEOFF observation cancelled during save load");
++			REX::INFO("captain 0.5.26: TAKEOFF observation cancelled during save load");
 +			return;
 +		}
 +		const auto result = g_captainTakeoffWatch.Observe(state, g_captainLoadEpoch.load(std::memory_order_acquire), now);
 +		if (result == CaptainTakeoff::Result::Confirmed) {
-+			REX::INFO("captain 0.5.25: TAKEOFF observed home ship {:08X} in space (3 stable samples)", ship);
++			REX::INFO("captain 0.5.26: TAKEOFF observed home ship {:08X} in space (3 stable samples)", ship);
 +			Stats::HudNotify("Home ship is now in space.");
 +		} else if (result == CaptainTakeoff::Result::TimedOut) {
-+			REX::WARN("captain 0.5.25: TAKEOFF not confirmed within 60 seconds; last observation: {}", g_captainTakeoffLastDetail);
++			REX::WARN("captain 0.5.26: TAKEOFF not confirmed within 60 seconds; last observation: {}", g_captainTakeoffLastDetail);
 +			if (!GameMenuOpen()) Stats::HudNotify("Takeoff was not confirmed.");
 +		} else if (result == CaptainTakeoff::Result::Cancelled) {
-+			REX::INFO("captain 0.5.25: TAKEOFF observation cancelled (save or ship context changed)");
++			REX::INFO("captain 0.5.26: TAKEOFF observation cancelled (save or ship context changed)");
 +		}
 +	}
 +
  	void QueuePreloadOpen()
  	{
  		using namespace std::chrono_literals;
-@@ -470,25 +978,430 @@ namespace
+@@ -470,25 +979,430 @@ namespace
  		g_steps.push_back({ std::chrono::steady_clock::now() + a_after, 1 });
  	}
  
@@ -14746,12 +14865,12 @@ index 376e2bd..67076b2 100644
 +		BlockGameInput(true);
 +		if (!g_inputBlocked) {
 +			ResetPhonePresentation();
-+			REX::WARN("captain 0.5.25: monitor input layer unavailable");
++			REX::WARN("captain 0.5.26: monitor input layer unavailable");
 +			return false;
 +		}
 +		Screen::SetActive(true);
 +		if (!CaptainOrderCurrent(focus.context)) { ResetPhonePresentation(); return false; }
-+		REX::INFO("captain 0.5.25: monitor opened ref={:08X} range={:.2f}m", focus.reference, focus.distance);
++		REX::INFO("captain 0.5.26: monitor opened ref={:08X} range={:.2f}m", focus.reference, focus.distance);
 +		return true;
 +	}
 +
@@ -14772,7 +14891,7 @@ index 376e2bd..67076b2 100644
 +			const auto focus = CaptainMonitor::Capture(epoch, CaptainOrderCurrent);
 +			if (g_monitorOpen) {
 +				if (!focus.available || !focus.focused || MonitorKey(focus) != MonitorKey(g_monitorSnapshot)) {
-+					REX::INFO("captain 0.5.25: monitor focus ended");
++					REX::INFO("captain 0.5.26: monitor focus ended");
 +					ResetPhonePresentation();
 +				}
 +			} else if (g_monitorFocus.Ready(focus.available, MonitorKey(focus), now)) {
@@ -14788,7 +14907,7 @@ index 376e2bd..67076b2 100644
 +		} else if (now - g_monitorFrameAt >= std::chrono::seconds(2)) {
 +			ResetPhonePresentation();
 +			Stats::HudNotify("Panel screen did not update. Controls restored; see PhoneTest.log.");
-+			REX::WARN("captain 0.5.25: monitor texture update timed out");
++			REX::WARN("captain 0.5.26: monitor texture update timed out");
 +			return;
 +		}
 +		if (!g_monitorInputArmed && g_monitorReady && MonitorNeutralInput()) g_monitorInputArmed = true;
@@ -14797,7 +14916,7 @@ index 376e2bd..67076b2 100644
 +	void LogCaptainTabletPose(const char* operation, const CaptainTabletPose::Result& result)
 +	{
 +		if (result.outcome == CaptainTabletPose::Outcome::None) return;
-+		REX::INFO("captain 0.5.25: third-person tablet {} outcome={} dispatched={} nativeAccepted={} partial={}->{}: {}",
++		REX::INFO("captain 0.5.26: third-person tablet {} outcome={} dispatched={} nativeAccepted={} partial={}->{}: {}",
 +			operation, static_cast<unsigned>(result.outcome), result.dispatched, result.nativeAccepted,
 +			result.before, result.after, result.detail);
 +	}
@@ -14983,7 +15102,7 @@ index 376e2bd..67076b2 100644
 +		if (g_monitorOpen && a_b.formID != 0x0001901F) {
 +			ResetPhonePresentation();
 +			g_lastCloseWasHud = true;
-+			REX::INFO("captain 0.5.25: monitor closed");
++			REX::INFO("captain 0.5.26: monitor closed");
 +			return true;
 +		}
 +		if (g_hudOpen && a_b.formID != 0x0001901F) {
@@ -15040,7 +15159,7 @@ index 376e2bd..67076b2 100644
  		} else if (g_open && a_b.formID != 0x0001901F && GameMenuOpen()) {
  			// a menu is up: the close comes again once it can run
  			REX::INFO("phone: close refused while a game menu is open; trying again in 1 s");
-@@ -502,10 +1415,7 @@ namespace
+@@ -502,10 +1416,7 @@ namespace
  			// loaded while the phone was open: our state survives the load, the player's hands do not.
  			// Drop the stale state, otherwise every key press would only retry the close.
  			REX::INFO("phone state was stale (not held any more, e.g. after a load); reset to closed");
@@ -15052,7 +15171,7 @@ index 376e2bd..67076b2 100644
  		}
  		return ok;
  	}
-@@ -677,9 +1587,9 @@ namespace
+@@ -677,9 +1588,9 @@ namespace
  		return edge;
  	}
  
@@ -15064,7 +15183,7 @@ index 376e2bd..67076b2 100644
  
  	constexpr float kMusicDuck = 0.10f;  // music volume factor during dialogue
  
-@@ -705,12 +1615,22 @@ namespace
+@@ -705,12 +1616,22 @@ namespace
  		return used;
  	}
  
@@ -15090,7 +15209,7 @@ index 376e2bd..67076b2 100644
  		if (!a_afterHolster && !g_open) {
  			if (g_holstering) return;  // already putting the weapon away for the phone
  			if (Stats::IsSneaking()) {  // the hand animation does not play crouched: no phone
-@@ -744,15 +1664,604 @@ namespace
+@@ -744,15 +1665,604 @@ namespace
  	// a job board refresh: count the missions a few seconds later (the story manager starts them on its own time)
  	std::chrono::steady_clock::time_point g_refreshCheck{};
  
@@ -15157,7 +15276,7 @@ index 376e2bd..67076b2 100644
 +		g_captainLandingQueued = true; g_captainLandingReopen = false;
 +		g_captainLandingDetail = action == CaptainLandingAction::Prepare ? "Reading surface destinations…" : "Preparing landing destination…";
 +		g_steps.push_back({std::chrono::steady_clock::now() + PhoneCloseDelay(std::chrono::milliseconds(2500)), kStepCaptainLanding});
-+		REX::INFO("captain 0.5.25: LAND queued mode={} home={:08X} planet={:08X} marker={:08X}",
++		REX::INFO("captain 0.5.26: LAND queued mode={} home={:08X} planet={:08X} marker={:08X}",
 +			static_cast<unsigned>(action), requested.home, requested.planet, handle);
 +		return {};
 +	}
@@ -15168,7 +15287,7 @@ index 376e2bd..67076b2 100644
 +		if (const auto result = CaptainLanding::TakeResult()) {
 +			g_captainLandingPendingResult = false;
 +			g_captainLandingDetail = result->message;
-+			REX::INFO("captain 0.5.25: LAND result={} home={:08X} planet={:08X}: {}",
++			REX::INFO("captain 0.5.26: LAND result={} home={:08X} planet={:08X}: {}",
 +				static_cast<unsigned>(result->kind), result->target.home, result->target.planet, result->message);
 +			if (!result->message.empty() && CaptainOrderCurrent(g_captainLandingEpoch)) Stats::HudNotify(result->message);
 +			g_captainLandingReopen = result->reopenTablet && !g_open && CaptainOrderCurrent(g_captainLandingEpoch) &&
@@ -15194,7 +15313,7 @@ index 376e2bd..67076b2 100644
 +			if (g_captainLandingDetail.empty() || g_captainLandingDetail == "Preparing landing destination…" ||
 +				g_captainLandingDetail == "Reading surface destinations…")
 +				g_captainLandingDetail = "Landing request interrupted. Open Landing to try again.";
-+			REX::INFO("captain 0.5.25: LAND interrupted: {}", g_captainLandingDetail);
++			REX::INFO("captain 0.5.26: LAND interrupted: {}", g_captainLandingDetail);
 +			if (CaptainOrderCurrent(g_captainLandingEpoch)) Stats::HudNotify(g_captainLandingDetail);
 +		}
 +		if (!g_captainLandingReopen) return;
@@ -15306,7 +15425,7 @@ index 376e2bd..67076b2 100644
 +			const auto request=g_captainFuelQuote.request;g_captainFuelQuote={};
 +			const auto result=CaptainFuel::ExecutePurchase(request,CaptainOrderCurrent);
 +			g_captainFuelDetail=result.message;
-+			REX::INFO("captain 0.5.25: fuel purchase success={}: {}",result.success,result.message);
++			REX::INFO("captain 0.5.26: fuel purchase success={}: {}",result.success,result.message);
 +			return {Web::Paragraph(result.message),back()};
 +		}
 +		return error("Unknown fuel action.");
@@ -15421,7 +15540,7 @@ index 376e2bd..67076b2 100644
 +			const bool clicked = Ui::TakeCaptainCommand(a_id);
 +			const auto fail = [&](const std::string& error) -> std::vector<Web::Block> {
 +				g_captainLandingDetail = error;
-+				REX::INFO("captain 0.5.25: LAND refused: {}", error);
++				REX::INFO("captain 0.5.26: LAND refused: {}", error);
 +				if (!g_open) Stats::HudNotify(error);
 +				return {Web::Paragraph(error), Web::Link("Back to Landing", "@cc:landing-list"), Web::Link("Back to Captain", "home")};
 +			};
@@ -15523,7 +15642,7 @@ index 376e2bd..67076b2 100644
 +			g_captainContactCommand=a_id; g_captainContactTarget=target;
 +			g_captainContactShip=ship; g_captainContactEpoch=epoch;
 +			g_steps.push_back({std::chrono::steady_clock::now()+PhoneCloseDelay(std::chrono::milliseconds(2500)),kStepCaptainContact});
-+			REX::INFO("captain 0.5.25: contact route queued ship={:08X} system={:08X} marker={:08X} type={} epoch={}",ship,target.system,target.id,target.bodyType,epoch);
++			REX::INFO("captain 0.5.26: contact route queued ship={:08X} system={:08X} marker={:08X} type={} epoch={}",ship,target.system,target.id,target.bodyType,epoch);
 +			return {Web::Paragraph("Refreshing the contact, then opening normal travel confirmation.")};
 +		}
 +		if (a_id == "@cc:takeoff-go") {
@@ -15543,7 +15662,7 @@ index 376e2bd..67076b2 100644
 +			g_captainTakeoffShip=ship;
 +			g_captainTakeoffEpoch=epoch;
 +			g_steps.push_back({std::chrono::steady_clock::now()+PhoneCloseDelay(std::chrono::milliseconds(2500)),kStepCaptainTakeoff});
-+			REX::INFO("captain 0.5.25: takeoff queued ship={:08X} epoch={}",ship,epoch);
++			REX::INFO("captain 0.5.26: takeoff queued ship={:08X} epoch={}",ship,epoch);
 +			return {Web::Paragraph("Takeoff request queued.")};
 +		}
 +		if (a_id == "@cc:undock-go") {
@@ -15561,7 +15680,7 @@ index 376e2bd..67076b2 100644
 +			Stats::CaptainEndContactCruiseWatch("Cruise monitoring ended for another flight order.");
 +			g_captainUndockShip = ship; g_captainUndockEpoch = epoch;
 +			g_steps.push_back({std::chrono::steady_clock::now() + PhoneCloseDelay(std::chrono::milliseconds(2500)), kStepCaptainUndock});
-+			REX::INFO("captain 0.5.25: instant undock queued ship={:08X} epoch={}", ship, epoch);
++			REX::INFO("captain 0.5.26: instant undock queued ship={:08X} epoch={}", ship, epoch);
 +			return {Web::Paragraph("Instant undock queued.")};
 +		}
 +		if (a_id == "@cc:patrol-go") {
@@ -15574,12 +15693,12 @@ index 376e2bd..67076b2 100644
 +			const auto error = Stats::CaptainCheckPatrol(ship, star);
 +			if (!error.empty()) {
 +				g_captainPatrolDetail = error;
-+				REX::INFO("captain 0.5.25: PATROL start refused: {}", error);
++				REX::INFO("captain 0.5.26: PATROL start refused: {}", error);
 +				return {Web::Paragraph(error), Web::Link("Back to patrol", "patrol")};
 +			}
 +			if (!Perform(kBindings[1])) {
 +				g_captainPatrolDetail = "Phone close refused; patrol cancelled.";
-+				REX::INFO("captain 0.5.25: PATROL start refused: {}", g_captainPatrolDetail);
++				REX::INFO("captain 0.5.26: PATROL start refused: {}", g_captainPatrolDetail);
 +				return {Web::Paragraph(g_captainPatrolDetail), Web::Link("Back to patrol", "patrol")};
 +			}
 +			if (!CaptainOrderCurrent(epoch) || save != Stats::CaptainPatrolSaveSerial()) return {Web::Paragraph("Save changed; patrol cancelled.")};
@@ -15590,7 +15709,7 @@ index 376e2bd..67076b2 100644
 +			g_captainPatrolEpoch = epoch; g_captainPatrolQueuedSave = save;
 +			g_captainPatrolDetail = "Queued";
 +			g_steps.push_back({std::chrono::steady_clock::now() + PhoneCloseDelay(std::chrono::milliseconds(2500)), kStepCaptainPatrol});
-+			REX::INFO("captain 0.5.25: PATROL queued ship={:08X} epoch={} save={}", ship, epoch, save);
++			REX::INFO("captain 0.5.26: PATROL queued ship={:08X} epoch={} save={}", ship, epoch, save);
 +			return {Web::Paragraph("Local patrol queued.")};
 +		}
 +		if (a_id.rfind("@cc:throttle-go:",0)==0) {
@@ -15611,7 +15730,7 @@ index 376e2bd..67076b2 100644
 +			g_captainThrottleShip=ship; g_captainThrottleStar=star; g_captainThrottlePercent=percent;
 +			g_captainThrottleEpoch=epoch;
 +			g_steps.push_back({std::chrono::steady_clock::now()+PhoneCloseDelay(std::chrono::milliseconds(2500)),kStepCaptainThrottle});
-+			REX::INFO("captain 0.5.25: throttle queued ship={:08X} target={}pct",ship,percent);
++			REX::INFO("captain 0.5.26: throttle queued ship={:08X} target={}pct",ship,percent);
 +			return {Web::Paragraph("Throttle hold queued.")};
 +		}
 +		if (a_id == "@cc:ftl-list") return Stats::CaptainFtlList();
@@ -15696,7 +15815,7 @@ index 376e2bd..67076b2 100644
  			if (rows.empty()) return { Web::Paragraph(Tr("没有家园飞船")) };
  			return Stats::Blocks(rows);
  		}
-@@ -780,7 +2289,7 @@ namespace
+@@ -780,7 +2290,7 @@ namespace
  			sent[id] = now;
  			g_acceptQuest = id;
  			Perform(kBindings[1]);
@@ -15705,7 +15824,7 @@ index 376e2bd..67076b2 100644
  			return { Web::Paragraph(Tr("正在接取…收起手机后会弹出确认框。")) };
  		}
  		if (a_id.rfind("@refresh:", 0) == 0) {
-@@ -822,8 +2331,14 @@ namespace
+@@ -822,8 +2332,14 @@ namespace
  	// one navigation key for the phone UI, and what its action asks for
  	void Navigate(Ui::Key a_key)
  	{
@@ -15720,7 +15839,7 @@ index 376e2bd..67076b2 100644
  		PlayFeedback(fb);
  		switch (act) {
  		case Ui::Action::kSettingsChanged:
-@@ -833,7 +2348,7 @@ namespace
+@@ -833,7 +2349,7 @@ namespace
  			const auto sel = Ui::SelectedQuest();
  			if (sel.formID) {
  				Quests::SetTracked(sel.formID, !sel.tracked);
@@ -15729,7 +15848,7 @@ index 376e2bd..67076b2 100644
  			}
  			break;
  		}
-@@ -846,12 +2361,14 @@ namespace
+@@ -846,12 +2362,14 @@ namespace
  			break;
  		}
  		case Ui::Action::kTakePhoto:
@@ -15744,7 +15863,7 @@ index 376e2bd..67076b2 100644
  			// fade the whole game to black; the next key press (kFinishCharge) fills the battery
  			g_charging = true;
  			Stats::FadeGame(true);
-@@ -859,6 +2376,7 @@ namespace
+@@ -859,6 +2377,7 @@ namespace
  			REX::INFO("battery: charging at {:.1f}%", Battery::Level());
  			break;
  		case Ui::Action::kFinishCharge:
@@ -15752,7 +15871,7 @@ index 376e2bd..67076b2 100644
  			g_charging = false;
  			Battery::Fill();
  			Battery::Save();
-@@ -873,9 +2391,10 @@ namespace
+@@ -873,9 +2392,10 @@ namespace
  			TogglePhone();
  			break;
  		case Ui::Action::kOpenPhotoMode:
@@ -15764,7 +15883,7 @@ index 376e2bd..67076b2 100644
  			break;
  		default:
  			break;
-@@ -888,10 +2407,101 @@ namespace
+@@ -888,10 +2408,101 @@ namespace
  		if (!g_ready.load()) {
  			return;
  		}
@@ -15813,7 +15932,7 @@ index 376e2bd..67076b2 100644
 +				g_captainLandingQueued = g_captainLandingPendingResult = g_captainLandingReopen = false;
 +				g_captainLandingDetail = unsent ? "Landing cancelled before dispatch because the game saved. Choose the destination again when ready." :
 +					"Saving interrupted the tablet landing request. If travel has already begun, the game can still complete it.";
-+				REX::INFO("captain 0.5.25: LAND save interruption before_dispatch={}", unsent);
++				REX::INFO("captain 0.5.26: LAND save interruption before_dispatch={}", unsent);
 +				Stats::HudNotify(g_captainLandingDetail);
 +			}
 +			g_captainPatrolSeenSave = patrolSave;
@@ -15837,7 +15956,7 @@ index 376e2bd..67076b2 100644
 +		}
 +		Quests::TickCatalogue();
 +		if (const auto result=CaptainContacts::TakeTravelResult(); !result.empty()) {
-+			REX::INFO("captain 0.5.25: contact route result: {}",result);
++			REX::INFO("captain 0.5.26: contact route result: {}",result);
 +			Stats::HudNotify(result);
 +		}
 +		TickCaptainLanding();
@@ -15849,7 +15968,7 @@ index 376e2bd..67076b2 100644
 +			nextCruiseObservation = now + std::chrono::milliseconds(500);
 +			const auto observation = Stats::CaptainPollContactCruise();
 +			if (observation.changed && !observation.detail.empty()) {
-+				REX::INFO("captain 0.5.25: station Cruise observation finished={}: {}", observation.finished, observation.detail);
++				REX::INFO("captain 0.5.26: station Cruise observation finished={}: {}", observation.finished, observation.detail);
 +				if (observation.finished) Stats::HudNotify(observation.detail);
 +			}
 +		}
@@ -15868,7 +15987,7 @@ index 376e2bd..67076b2 100644
  			TogglePhone();
  		}
  		if (KeyEdge(kBindings[1].vkey, g_down[1]) && g_open && !menu) {
-@@ -908,7 +2518,7 @@ namespace
+@@ -908,7 +2519,7 @@ namespace
  		}
  		// the gesture only takes the phone out; with the pad, B puts it away (on the home screen). Holding D-pad down to
  		// scroll must not close it.
@@ -15877,7 +15996,7 @@ index 376e2bd..67076b2 100644
  			TogglePhone();
  			g_padNavHold = true;  // the gesture's buttons are still down: no navigation until they are released
  		}
-@@ -918,32 +2528,46 @@ namespace
+@@ -918,32 +2529,46 @@ namespace
  			g_padNavHold = false;
  		}
  
@@ -15942,7 +16061,7 @@ index 376e2bd..67076b2 100644
  			if (!g_padNavHold) {
  				constexpr std::pair<std::uint32_t, Ui::Key> padNav[] = {
  					{ Gamepad::kUp, Ui::Key::kUp }, { Gamepad::kDown, Ui::Key::kDown }, { Gamepad::kLeft, Ui::Key::kLeft },
-@@ -976,13 +2600,9 @@ namespace
+@@ -976,13 +2601,9 @@ namespace
  					Navigate(Ui::Key::kBackHold);
  				}
  			}
@@ -15957,7 +16076,7 @@ index 376e2bd..67076b2 100644
  			CycleModel();
  		}
  		g_cycleDown = cycle;
-@@ -992,8 +2612,8 @@ namespace
+@@ -992,8 +2613,8 @@ namespace
  			Quests::LogBoards("after refresh");
  		}
  
@@ -15968,7 +16087,7 @@ index 376e2bd..67076b2 100644
  			static auto next = std::chrono::steady_clock::now();
  			if (std::chrono::steady_clock::now() >= next) {
  				next = std::chrono::steady_clock::now() + std::chrono::milliseconds(50);
-@@ -1024,10 +2644,231 @@ namespace
+@@ -1024,10 +2645,231 @@ namespace
  			}
  		}
  
@@ -15983,13 +16102,13 @@ index 376e2bd..67076b2 100644
 +				std::string error;
 +				if(g_open || GameMenuOpen(true))error="Conversation cancelled because another menu is open.";
 +				else error=CaptainFollowers::ExecuteTalk(request,CaptainOrderCurrent);
-+				REX::INFO("captain 0.5.25: follower talk actor={:08X}: {}",request.id,error.empty()?"activation accepted":error);
++				REX::INFO("captain 0.5.26: follower talk actor={:08X}: {}",request.id,error.empty()?"activation accepted":error);
 +				if(!error.empty())Stats::HudNotify(error);
 +			} else if (b == kStepCaptainFuel) {
 +				const auto request=g_captainFuelRequest;g_captainFuelRequest={};
 +				if(g_open || GameMenuOpen(true))g_captainFuelDetail="Refuelling cancelled because another menu is open.";
 +				else g_captainFuelDetail=CaptainFuel::ExecuteRefuel(request,CaptainOrderCurrent).message;
-+				REX::INFO("captain 0.5.25: refuel: {}",g_captainFuelDetail);
++				REX::INFO("captain 0.5.26: refuel: {}",g_captainFuelDetail);
 +				if(!g_captainFuelDetail.empty())Stats::HudNotify(g_captainFuelDetail);
 +			} else if (b == kStepCaptainTakeoff) {
 +				const auto ship=g_captainTakeoffShip;
@@ -15999,12 +16118,12 @@ index 376e2bd..67076b2 100644
 +				const auto error = (!ship || g_open || GameMenuOpen()) ? std::string("Phone or game menu is open; takeoff cancelled.") :
 +				                   !CaptainOrderCurrent(orderEpoch) ? std::string("Save changed; takeoff cancelled.") :
 +				                   Stats::CaptainExecuteTakeoff(ship,orderEpoch,CaptainOrderCurrent);
-+				if (!error.empty()) { REX::INFO("captain 0.5.25: takeoff refused: {}",error); Stats::HudNotify(error); }
++				if (!error.empty()) { REX::INFO("captain 0.5.26: takeoff refused: {}",error); Stats::HudNotify(error); }
 +				else if (CaptainOrderCurrent(orderEpoch)) {
 +					g_captainTakeoffLastDetail.clear();
 +					g_captainTakeoffWatch.Start(ship,orderEpoch,CaptainTakeoff::Clock::now());
 +					Stats::HudNotify("Takeoff requested. Checking ship state...");
-+				} else REX::INFO("captain 0.5.25: TAKEOFF observation not started; save changed during dispatch");
++				} else REX::INFO("captain 0.5.26: TAKEOFF observation not started; save changed during dispatch");
 +			} else if (b == kStepCaptainThrottle) {
 +				const auto ship=g_captainThrottleShip, star=g_captainThrottleStar;
 +				const auto percent=g_captainThrottlePercent;
@@ -16032,7 +16151,7 @@ index 376e2bd..67076b2 100644
 +				const auto error=(!ship || g_open || GameMenuOpen()) ? std::string("Phone or game menu is open; undock cancelled.") :
 +				                 !CaptainOrderCurrent(orderEpoch) ? std::string("Save changed; undock cancelled.") :
 +				                 Stats::CaptainExecuteUndock(ship,orderEpoch,CaptainOrderCurrent);
-+				if (!error.empty()) { REX::INFO("captain 0.5.25: undock refused: {}",error); Stats::HudNotify(error); }
++				if (!error.empty()) { REX::INFO("captain 0.5.26: undock refused: {}",error); Stats::HudNotify(error); }
 +				else if (CaptainOrderCurrent(orderEpoch)) {
 +					g_captainUndockWatch.Start(ship,orderEpoch,CaptainUndock::Clock::now());
 +					Stats::HudNotify("Undock requested. Checking ship state...");
@@ -16042,7 +16161,7 @@ index 376e2bd..67076b2 100644
 +				const auto orderEpoch = g_captainPatrolEpoch, save = g_captainPatrolQueuedSave;
 +				g_captainPatrolShip = g_captainPatrolStar = 0;
 +				g_captainPatrolEpoch = g_captainPatrolQueuedSave = 0;
-+				REX::INFO("captain 0.5.25: PATROL dispatch ship={:08X} star={:08X} epoch={} save={}", ship, star, orderEpoch, save);
++				REX::INFO("captain 0.5.26: PATROL dispatch ship={:08X} star={:08X} epoch={} save={}", ship, star, orderEpoch, save);
 +				std::string error;
 +				if (!ship || !star || g_open || GameMenuOpen()) error = "Phone or game menu is open; patrol cancelled.";
 +				else if (!CaptainOrderCurrent(orderEpoch)) error = "Save changed; patrol cancelled.";
@@ -16060,7 +16179,7 @@ index 376e2bd..67076b2 100644
 +					}
 +				}
 +				if (!error.empty()) {
-+					REX::INFO("captain 0.5.25: PATROL start failed ship={:08X}: {}", ship, error);
++					REX::INFO("captain 0.5.26: PATROL start failed ship={:08X}: {}", ship, error);
 +					StopCaptainPatrol(CaptainPatrol::StopReason::FlightUnavailable, error);
 +					Stats::HudNotify(error);
 +				}
@@ -16094,7 +16213,7 @@ index 376e2bd..67076b2 100644
 +				}
 +				if (!error.empty()) {
 +					g_captainLandingDetail = error;
-+					REX::INFO("captain 0.5.25: LAND dispatch refused: {}", error);
++					REX::INFO("captain 0.5.26: LAND dispatch refused: {}", error);
 +					Stats::HudNotify(error);
 +				}
 +			} else if (b == kStepCaptainVessel) {
@@ -16109,10 +16228,10 @@ index 376e2bd..67076b2 100644
 +				else if (!CaptainContacts::ContextCurrent(request.target.contextEpoch)) error = "Ship or system changed; vessel command cancelled.";
 +				else error = Stats::CaptainExecuteVesselCommand(request, message);
 +				if (!error.empty()) {
-+					REX::INFO("captain 0.5.25: vessel command refused: {}", error);
++					REX::INFO("captain 0.5.26: vessel command refused: {}", error);
 +					Stats::HudNotify(error);
 +				} else if (CaptainOrderCurrent(orderEpoch)) {
-+					REX::INFO("captain 0.5.25: vessel request submitted target={:08X}: {}", request.target.id, message);
++					REX::INFO("captain 0.5.26: vessel request submitted target={:08X}: {}", request.target.id, message);
 +					Stats::HudNotify(message.empty() ? "Vessel command submitted." : message);
 +				}
 +			} else if (b == kStepCaptainContactCruise) {
@@ -16136,7 +16255,7 @@ index 376e2bd..67076b2 100644
 +				if (result.state == CaptainContactCruise::State::Waiting) {
 +					g_steps.push_back({std::chrono::steady_clock::now() + std::chrono::milliseconds(500), kStepCaptainContactCruise});
 +				} else {
-+					REX::INFO("captain 0.5.25: station Cruise confirmed={}: {}", result.state == CaptainContactCruise::State::Confirmed, result.detail);
++					REX::INFO("captain 0.5.26: station Cruise confirmed={}: {}", result.state == CaptainContactCruise::State::Confirmed, result.detail);
 +					Stats::CaptainRecordContactCruiseResult(g_captainContactCruise, result);
 +					Stats::HudNotify(result.detail);
 +					g_captainContactCruise = {};
@@ -16174,10 +16293,10 @@ index 376e2bd..67076b2 100644
 +					// Same stock show operation as Game.ShowGalaxyStarMapMenu.
 +					// The UI transaction waits for the actual movie, system and fresh marker.
 +					const auto queued=queue->AddMessage(RE::BSFixedString{"GalaxyStarMapMenu"},RE::UI_MESSAGE_TYPE::kShow);
-+					REX::INFO("captain 0.5.25: contact starmap show queued={} marker={:08X} type={}",queued,target.id,target.bodyType);
++					REX::INFO("captain 0.5.26: contact starmap show queued={} marker={:08X} type={}",queued,target.id,target.bodyType);
 +					Stats::HudNotify("Refreshing contact in the starmap. Confirm travel there.");
 +				} else {
-+					REX::INFO("captain 0.5.25: contact travel refused: {}",error);
++					REX::INFO("captain 0.5.26: contact travel refused: {}",error);
 +					Stats::HudNotify(error);
 +				}
 +			} else if (b == kStepCaptainJump) {
@@ -16202,7 +16321,7 @@ index 376e2bd..67076b2 100644
  				OpenPhotoMode();
  			} else if (b == kStepAcceptMission) {
  				if (Quests::AcceptMission(g_acceptQuest)) {
-@@ -1043,19 +2884,31 @@ namespace
+@@ -1043,19 +2885,31 @@ namespace
  		// (the second render view, ViewProbe::Tick, is off: it drew characters and ships only partly)
  		{
  			int        cw = 0, ch = 0;
@@ -16241,7 +16360,7 @@ index 376e2bd..67076b2 100644
  		} else if (!Ui::WantsQuests()) {
  			nextQuests = std::chrono::steady_clock::now();
  		}
-@@ -1063,6 +2916,7 @@ namespace
+@@ -1063,6 +2917,7 @@ namespace
  		// Character / Ship / Star map apps: refresh every second while their page is open
  		static auto     nextInfo = std::chrono::steady_clock::now();
  		static Ui::Info lastInfo = Ui::Info::kNone;
@@ -16249,7 +16368,7 @@ index 376e2bd..67076b2 100644
  		if (const auto info = Ui::WantsInfo(); g_open && info != Ui::Info::kNone) {
  			if (info != lastInfo) nextInfo = std::chrono::steady_clock::now();  // another page or tab: feed it at once
  			lastInfo = info;
-@@ -1070,7 +2924,7 @@ namespace
+@@ -1070,7 +2925,7 @@ namespace
  				nextInfo = std::chrono::steady_clock::now() + std::chrono::seconds(1);
  				switch (info) {
  				case Ui::Info::kCharacter: Ui::SetInfo(info, Stats::Character()); break;
@@ -16258,7 +16377,7 @@ index 376e2bd..67076b2 100644
  				case Ui::Info::kMap: Ui::SetInfo(info, Stats::Location()); break;
  				case Ui::Info::kOutposts: Ui::SetInfo(info, Stats::Outposts()); break;
  				default: break;
-@@ -1083,6 +2937,7 @@ namespace
+@@ -1083,6 +2938,7 @@ namespace
  
  		// Contacts app: every 2 s; Scanner app: 4 times a second
  		static auto nextContacts = std::chrono::steady_clock::now();
@@ -16266,7 +16385,7 @@ index 376e2bd..67076b2 100644
  		if (g_open && Ui::WantsContacts()) {
  			if (std::chrono::steady_clock::now() >= nextContacts) {
  				nextContacts = std::chrono::steady_clock::now() + std::chrono::seconds(2);
-@@ -1092,6 +2947,7 @@ namespace
+@@ -1092,6 +2948,7 @@ namespace
  			nextContacts = std::chrono::steady_clock::now();
  		}
  		static auto nextRadar = std::chrono::steady_clock::now();
@@ -16274,7 +16393,7 @@ index 376e2bd..67076b2 100644
  		if (float range = 0; g_open && Ui::WantsRadar(range) && std::chrono::steady_clock::now() >= nextRadar) {
  			nextRadar = std::chrono::steady_clock::now() + std::chrono::milliseconds(250);
  			Ui::SetRadar(Stats::Radar(range));
-@@ -1100,6 +2956,7 @@ namespace
+@@ -1100,6 +2957,7 @@ namespace
  		// SolNet: signal and page variables once a second while the phone is out; the shown live page every second
  		// (news and stories every 5 s: they scan every quest)
  		static auto nextSignal = std::chrono::steady_clock::now();
@@ -16282,7 +16401,7 @@ index 376e2bd..67076b2 100644
  		if (!g_open) {
  			nextSignal = std::chrono::steady_clock::now();  // taken out: compute the signal on the first tick
  		} else if (std::chrono::steady_clock::now() >= nextSignal) {
-@@ -1116,6 +2973,7 @@ namespace
+@@ -1116,6 +2974,7 @@ namespace
  		// every live page the shown browser page needs, each on its own schedule; a page that leaves the screen and
  		// comes back is fed again at once
  		static std::map<std::string, std::chrono::steady_clock::time_point> nextWeb;
@@ -16290,7 +16409,7 @@ index 376e2bd..67076b2 100644
  		{
  			const auto ids = g_open ? Ui::WantsWeb() : std::vector<std::string>{};
  			const auto now = std::chrono::steady_clock::now();
-@@ -1124,21 +2982,27 @@ namespace
+@@ -1124,21 +2983,27 @@ namespace
  			}
  			for (const auto& id : ids) {
  				auto [it, added] = nextWeb.try_emplace(id, now);
@@ -16321,7 +16440,7 @@ index 376e2bd..67076b2 100644
  
  		// battery: drain once a second (the screen with the shown app, music); warnings at 20 % and 5 %
  		static auto nextBattery = std::chrono::steady_clock::now();
-@@ -1159,13 +3023,13 @@ namespace
+@@ -1159,13 +3024,13 @@ namespace
  			}
  			const int      mode = Ui::GetSettings().battery;
  			Battery::Load  load;
@@ -16337,7 +16456,7 @@ index 376e2bd..67076b2 100644
  			load.brightness = Ui::GetSettings().brightness;
  			// the level last shown (the standby drain in the clock poll below also lowers it)
  			static int before = 100;
-@@ -1180,7 +3044,7 @@ namespace
+@@ -1180,7 +3045,7 @@ namespace
  				}
  			}
  			before = pct;
@@ -16346,7 +16465,7 @@ index 376e2bd..67076b2 100644
  			if (g_open) {
  				const auto& u = Battery::UsageSinceFull();
  				Ui::SetBatteryUsage(std::vector<std::pair<std::string, double>>(u.used.begin(), u.used.end()), u.screenSeconds, mode == Battery::kOff);
-@@ -1246,16 +3110,14 @@ namespace
+@@ -1246,16 +3111,14 @@ namespace
  				// a save load (the clock jumped) drops the phone from the hands: drop our open state and give the
  				// controls back, else the blocked controls would outlive the phone
  				REX::INFO("phone: game clock jumped while the phone was out (load?); reset to closed");
@@ -16365,7 +16484,7 @@ index 376e2bd..67076b2 100644
  			Stats::FeedTick(silent);  // Crewline
  			Stats::MarketTick();      // second-hand market sales
  			if (g_acceptWatch) {
-@@ -1297,9 +3159,12 @@ namespace
+@@ -1297,9 +3160,12 @@ namespace
  		if (!a_msg) {
  			return;
  		}
@@ -16379,7 +16498,7 @@ index 376e2bd..67076b2 100644
  				Tuner::Load();
  				DetectGameLanguage();
  				LoadSettings();
-@@ -1317,7 +3182,7 @@ namespace
+@@ -1317,7 +3183,7 @@ namespace
  
  SFSE_PLUGIN_LOAD(const SFSE::LoadInterface* a_sfse)
  {
@@ -16388,7 +16507,7 @@ index 376e2bd..67076b2 100644
  	REX::INFO("PhoneTest loaded; PerformAction ptr at Starfield.exe+0x{:X}", kPerformActionPtr.offset());
  	Ui::Init([](const char* a_msg) { REX::INFO("{}", a_msg); });
  	Ledger::SetLog([](const char* a_msg) { REX::INFO("{}", a_msg); });
-@@ -1331,6 +3196,8 @@ SFSE_PLUGIN_LOAD(const SFSE::LoadInterface* a_sfse)
+@@ -1331,6 +3197,8 @@ SFSE_PLUGIN_LOAD(const SFSE::LoadInterface* a_sfse)
  	Camera::Install([](const char* a_msg) { REX::INFO("{}", a_msg); });
  	Tuner::Install();
  	Stats::InstallPhotoModeHook();
@@ -16398,7 +16517,7 @@ index 376e2bd..67076b2 100644
  		REX::ERROR("could not register for SFSE messages");
  	}
 diff --git a/plugin/src/quests.cpp b/plugin/src/quests.cpp
-index 529cbcf..9bb667f 100644
+index 529cbcf..9b8addb 100644
 --- a/plugin/src/quests.cpp
 +++ b/plugin/src/quests.cpp
 @@ -12,17 +12,108 @@
@@ -16464,7 +16583,7 @@ index 529cbcf..9bb667f 100644
 +			       REL::ID(47496).address() == base + 0x5E3E30 &&
 +			       REL::ID(67657).address() == base + 0xCA6EA0 &&
 +			       REL::ID(36345).address() == base + 0x2D31D0;
-+			if (!match) REX::ERROR("captain 0.5.25: quest runtime layout unavailable; quest reads disabled");
++			if (!match) REX::ERROR("captain 0.5.26: quest runtime layout unavailable; quest reads disabled");
 +			return match;
 +		}();
 +		return supported;
@@ -16656,11 +16775,11 @@ index 529cbcf..9bb667f 100644
 +					catch (...) { CaptainQuestIndex::Catalogue failed; failed.rejected = 1; return failed; }
 +				});
 +				g_catalogueState = CatalogueState::kReadingFiles;
-+				REX::INFO("captain 0.5.25: building disk-only quest catalogue; no runtime form-table scan");
++				REX::INFO("captain 0.5.26: building disk-only quest catalogue; no runtime form-table scan");
 +			} catch (...) {
 +				g_catalogueProblem = "Could not start quest indexing. Check PhoneTest.log.";
 +				g_catalogueState = CatalogueState::kReady;
-+				REX::ERROR("captain 0.5.25: could not start quest catalogue worker");
++				REX::ERROR("captain 0.5.26: could not start quest catalogue worker");
 +			}
 +			return;
 +		}
@@ -16669,11 +16788,11 @@ index 529cbcf..9bb667f 100644
 +			try {
 +				auto catalogue = g_catalogueFuture.get();
 +				g_questEditorIDs.assign(catalogue.names.begin(), catalogue.names.end());
-+				REX::INFO("captain 0.5.25: quest disk catalogue: {} editor IDs from {} plugin files; {} unreadable/rejected files", g_questEditorIDs.size(), catalogue.files, catalogue.rejected);
++				REX::INFO("captain 0.5.26: quest disk catalogue: {} editor IDs from {} plugin files; {} unreadable/rejected files", g_questEditorIDs.size(), catalogue.files, catalogue.rejected);
 +			} catch (...) {
 +				g_catalogueProblem = "Could not read quest files. Check PhoneTest.log.";
 +				g_catalogueState = CatalogueState::kReady;
-+				REX::ERROR("captain 0.5.25: quest catalogue worker result failed");
++				REX::ERROR("captain 0.5.26: quest catalogue worker result failed");
 +				return;
 +			}
 +			g_catalogueState = CatalogueState::kResolving;
@@ -16687,7 +16806,7 @@ index 529cbcf..9bb667f 100644
 +		if (g_resolveCursor == g_questEditorIDs.size()) {
 +			if (g_questIDs.empty()) g_catalogueProblem = "Quest data is unavailable. Check PhoneTest.log.";
 +			g_catalogueState = CatalogueState::kReady;
-+			REX::INFO("captain 0.5.25: quests ready: {} loaded quest IDs resolved through engine lookup; raw form scan remains removed", g_questIDs.size());
++			REX::INFO("captain 0.5.26: quests ready: {} loaded quest IDs resolved through engine lookup; raw form scan remains removed", g_questIDs.size());
 +		}
 +	}
 +
@@ -17488,7 +17607,7 @@ index a7fe9d6..8e47863 100644
  
  	// The direct queue the game submits most command lists to (AddRef'd; nullptr if none seen yet).
 diff --git a/plugin/src/stats.cpp b/plugin/src/stats.cpp
-index 13caedd..f8e5600 100644
+index 13caedd..41ae2fc 100644
 --- a/plugin/src/stats.cpp
 +++ b/plugin/src/stats.cpp
 @@ -15,23 +15,54 @@
@@ -17721,7 +17840,7 @@ index 13caedd..f8e5600 100644
 +			entered.push_back({id, std::move(name)});
 +		}
 +		if (!CaptainHistoryCurrent(&guard) || !captainHistory.SetMembership(guard.context, std::move(entered))) return false;
-+		REX::INFO("captain 0.5.25: HISTORY recovered character={:08X} current={:08X} currentEntered={} entered={} candidates={}",
++		REX::INFO("captain 0.5.26: HISTORY recovered character={:08X} current={:08X} currentEntered={} entered={} candidates={}",
 +			guard.character, std::uint32_t(guard.context), captainHistory.Contains(guard.context, std::uint32_t(guard.context)),
 +			native.entered.size(), candidates.size());
 +		return true;
@@ -18203,11 +18322,11 @@ index 13caedd..f8e5600 100644
 +			const auto* command = CaptainNamedForm("FTL_SeamlessCmd", 0x0A);
 +			float v = -1.0f, c = -1.0f;
 +			if (!CaptainReadAt(version, 0x48, v) || !CaptainReadAt(command, 0x48, c) || v != 11.0f || !std::isfinite(c)) {
-+				if (diagnostics) REX::INFO("captain 0.5.25: FTL guard version={} cmd={}", v, c);
++				if (diagnostics) REX::INFO("captain 0.5.26: FTL guard version={} cmd={}", v, c);
 +				return "Cruise blocked: FTL idle state unavailable.";
 +			}
 +			const auto permission = CaptainFTLGuard::Check(v, c, operation);
-+			if (diagnostics) REX::INFO("captain 0.5.25: FTL guard operation={} version={} cmd={} permission={}",
++			if (diagnostics) REX::INFO("captain 0.5.26: FTL guard operation={} version={} cmd={} permission={}",
 +				operation == CaptainFTLGuard::Operation::Power ? "power" : "flight", v, c, int(permission));
 +			if (permission == CaptainFTLGuard::Permission::Unavailable) return "Cruise blocked: FTL state unavailable.";
 +			if (permission == CaptainFTLGuard::Permission::Blocked) return "Cruise blocked: FTL bridge command = " + std::to_string(c);
@@ -18236,7 +18355,7 @@ index 13caedd..f8e5600 100644
 +		float initiated = -99.0f, calculating = -99.0f;
 +		const bool initOk = CaptainNativeGravValue(ship, init, initiated);
 +		const bool calcOk = calc && CaptainNativeGravValue(ship, calc, calculating);
-+		if (diagnostics) REX::INFO("captain 0.5.25: grav state ship={:08X} initiated={} calculation={} valid={}/{}", FormID(ship), initiated, calculating, initOk, calcOk);
++		if (diagnostics) REX::INFO("captain 0.5.26: grav state ship={:08X} initiated={} calculation={} valid={}/{}", FormID(ship), initiated, calculating, initOk, calcOk);
 +		if (!initOk) return "Cruise blocked: native grav initiated read unavailable.";
 +		if (initiated != 0.0f && initiated != -1.0f) return "Cruise blocked: grav initiated value = " + std::to_string(initiated);
 +		// Calculation is an optional diagnostic. Its raw value includes modifiers
@@ -18244,7 +18363,7 @@ index 13caedd..f8e5600 100644
 +		// unavailable calculation never substitutes for the native predicate.
 +		// The predicate also catches the animation interval when both AVs reset.
 +		const auto native = CaptainNativeGravState(ship, init);
-+		if (diagnostics) REX::INFO("captain 0.5.25: native grav state ship={:08X} available={} active={}",
++		if (diagnostics) REX::INFO("captain 0.5.26: native grav state ship={:08X} available={} active={}",
 +			FormID(ship), native != CaptainGravState::State::Unavailable, native == CaptainGravState::State::Active);
 +		if (native == CaptainGravState::State::Unavailable) return "Cruise blocked: native grav state unavailable.";
 +		if (native == CaptainGravState::State::Active) return "Cruise blocked: grav jump is in progress.";
@@ -18307,9 +18426,9 @@ index 13caedd..f8e5600 100644
 +		if (command.empty()) return "Takeoff: ship identity unavailable.";
 +		// Documented ship native through console CF; the user verified this route
 +		// aboard the landed home ship. CF does not return an acceptance/result value.
-+		REX::INFO("captain 0.5.25: TAKEOFF dispatch {}", command);
++		REX::INFO("captain 0.5.26: TAKEOFF dispatch {}", command);
 +		Console(command);
-+		REX::INFO("captain 0.5.25: TAKEOFF dispatched once; awaiting observed space state");
++		REX::INFO("captain 0.5.26: TAKEOFF dispatched once; awaiting observed space state");
 +		return {};
 +	}
 +	CaptainTakeoff::Observation CaptainObserveTakeoff(std::uint32_t expectedShip, std::string& detail)
@@ -18381,7 +18500,7 @@ index 13caedd..f8e5600 100644
 +		if (captainHistory.Dirty() && (changed || now >= captainHistoryNextWrite) && CaptainHistoryCurrent(&guard)) {
 +			captainHistoryWriteFailed = !captainHistory.Flush();
 +			captainHistoryNextWrite = now + std::chrono::seconds(10);
-+			REX::INFO("captain 0.5.25: HISTORY recent current={:08X} changed={} persisted={}", star, changed, !captainHistoryWriteFailed);
++			REX::INFO("captain 0.5.26: HISTORY recent current={:08X} changed={} persisted={}", star, changed, !captainHistoryWriteFailed);
 +		}
 +	}
 +	static bool CaptainFlightBindings()
@@ -18632,7 +18751,7 @@ index 13caedd..f8e5600 100644
 +			captainFollowMessage = error;
 +			captainFollowLastOutcome = error.empty() ? "Autopilot stopped." : error;
 +			const auto& t = captainFollowOrder.telemetry;
-+			REX::INFO("captain 0.5.25: FOLLOW ended target={:08X} name={} cells={:08X}/{:08X} attached={} flags={:08X}: {}",
++			REX::INFO("captain 0.5.26: FOLLOW ended target={:08X} name={} cells={:08X}/{:08X} attached={} flags={:08X}: {}",
 +				priorTarget, captainFollowTargetName, t.homeCellID, t.targetCellID, t.targetAttachState,
 +				t.targetReferenceFlags, captainFollowLastOutcome);
 +			if (!captainFollowOrder.active && !captainFollowOrder.cleanupPending) captainFollowSave = 0;
@@ -18650,7 +18769,7 @@ index 13caedd..f8e5600 100644
 +			lastTarget = captainFollowOrder.target.id;
 +			lastState = captainFollowOrder.state;
 +			const auto& t = captainFollowOrder.telemetry;
-+			REX::INFO("captain 0.5.25: FOLLOW target={:08X} name={} state={} distance={}m shipSpeed={}m/s targetSpeed={}m/s closing={}m/s motionValid={} path={} request={} refreshes={} pauses={} cells={:08X}/{:08X} targetReady={} attachment={}",
++			REX::INFO("captain 0.5.26: FOLLOW target={:08X} name={} state={} distance={}m shipSpeed={}m/s targetSpeed={}m/s closing={}m/s motionValid={} path={} request={} refreshes={} pauses={} cells={:08X}/{:08X} targetReady={} attachment={}",
 +				lastTarget, captainFollowTargetName, static_cast<int>(lastState), captainFollowOrder.distanceMeters,
 +				t.shipSpeedMetersPerSecond, t.targetSpeedMetersPerSecond, t.closingMetersPerSecond,
 +				t.motionValid, static_cast<int>(t.path), captainFollowOrder.requestID, captainFollowOrder.goalRefreshes,
@@ -18841,7 +18960,7 @@ index 13caedd..f8e5600 100644
 +	{
 +		const bool ready = CaptainFlightBindings() &&
 +			CaptainCruiseThrottle::Install(CaptainBase(), CaptainCruiseThrottleCurrent);
-+		REX::INFO("captain 0.5.25: native Cruise throttle input support ready={}", ready);
++		REX::INFO("captain 0.5.26: native Cruise throttle input support ready={}", ready);
 +	}
 +	std::string CaptainCheckContactTravel(const std::string& command, std::uint32_t& shipId,
 +	                                     CaptainContacts::TravelTarget& target)
@@ -18947,7 +19066,7 @@ index 13caedd..f8e5600 100644
 +		if (!stillCurrent || !stillCurrent(epoch)) return "Undock: save changed; order cancelled.";
 +		const auto command = CaptainUndock::Command(ship);
 +		if (command.empty()) return "Undock: ship identity unavailable.";
-+		REX::INFO("captain 0.5.25: UNDOCK dispatch once {}", command);
++		REX::INFO("captain 0.5.26: UNDOCK dispatch once {}", command);
 +		Console(command);
 +		return {};
 +	}
@@ -19185,7 +19304,7 @@ index 13caedd..f8e5600 100644
 +			if (CaptainFollowActive()) {
 +				bool released = false;
 +				const auto detail = CaptainStopFollow(false, &released, "Autopilot stopped for saving. Start it again when ready.");
-+				REX::INFO("captain 0.5.25: follow cleanup before serialization confirmed={}; {}", released, detail);
++				REX::INFO("captain 0.5.26: follow cleanup before serialization confirmed={}; {}", released, detail);
 +			}
 +		} catch (...) {
 +			// Follow failure must not skip the existing private-marker cleanup.
@@ -19195,7 +19314,7 @@ index 13caedd..f8e5600 100644
 +			std::lock_guard lock(captainPatrolMutex);
 +			const bool hadMarkers = captainPatrolMarkers.anchor || captainPatrolMarkers.waypoint;
 +			const auto detail = CaptainEndPatrolLocked(true);
-+			if (hadMarkers) REX::INFO("captain 0.5.25: PATROL cancelled before serialization; {}", detail.empty() ? "owned markers removed" : detail);
++			if (hadMarkers) REX::INFO("captain 0.5.26: PATROL cancelled before serialization; {}", detail.empty() ? "owned markers removed" : detail);
 +		} catch (...) {
 +			// Optional patrol bookkeeping must never suppress the player's save.
 +			captainPatrolSaveHookReady.store(false, std::memory_order_release);
@@ -19212,7 +19331,7 @@ index 13caedd..f8e5600 100644
 +		constexpr std::array<std::uint8_t, 5> original{0xE8, 0xCE, 0x01, 0x00, 0x00};
 +		if (!CaptainRuntime() || REL::ID(98623).address() != base + 0x183C830 ||
 +		    !CaptainRead(reinterpret_cast<const void*>(base + 0x183C65D), bytes) || bytes != original) {
-+			REX::WARN("captain 0.5.25: patrol unavailable; pre-save call is unsupported or already modified");
++			REX::WARN("captain 0.5.26: patrol unavailable; pre-save call is unsupported or already modified");
 +			return;
 +		}
 +		captainOriginalSave = reinterpret_cast<CaptainSaveFn>(base + 0x183C830);
@@ -19222,7 +19341,7 @@ index 13caedd..f8e5600 100644
 +			CaptainRead(reinterpret_cast<const void*>(base + 0x183C65D), captainPatrolSaveHookBytes) &&
 +			captainPatrolSaveHookBytes[0] == 0xE8 && captainPatrolSaveHookBytes != original;
 +		captainPatrolSaveHookReady.store(installed, std::memory_order_release);
-+		REX::INFO("captain 0.5.25: patrol pre-save cleanup hook ready={}", installed);
++		REX::INFO("captain 0.5.26: patrol pre-save cleanup hook ready={}", installed);
 +	}
 +	std::string CaptainCheckPatrol(std::uint32_t& shipId, std::uint32_t& star)
 +	{
@@ -19391,7 +19510,7 @@ index 13caedd..f8e5600 100644
 +				}
 +			}
 +		}
-+		REX::INFO("captain 0.5.25: power request expectedShip={:08X} component={} before={} delta={} result={}", expectedShip, name, before, delta, message);
++		REX::INFO("captain 0.5.26: power request expectedShip={:08X} component={} before={} delta={} result={}", expectedShip, name, before, delta, message);
 +		if (!stillCurrent(epoch)) return {Web::Paragraph("Power data changed; reopen Engineering.")};
 +		auto out = CaptainPowerStatus();
 +		out.push_back(Web::Note(message));
@@ -19436,7 +19555,7 @@ index 13caedd..f8e5600 100644
 +		auto* ship = CaptainAboard();
 +		const auto idleError = CaptainIdleError(ship);
 +		if (!idleError.empty()) {
-+			REX::INFO("captain 0.5.25: cruise gate ship={:08X} body={:08X} reason={}", ship ? FormID(ship) : 0u, body, idleError);
++			REX::INFO("captain 0.5.26: cruise gate ship={:08X} body={:08X} reason={}", ship ? FormID(ship) : 0u, body, idleError);
 +			return idleError;
 +		}
 +		shipId = FormID(ship); origin = CaptainStar(ship);
@@ -19490,7 +19609,7 @@ index 13caedd..f8e5600 100644
 +					if (!CaptainRead(reinterpret_cast<const void*>(CaptainCourseAddress()), cleared) || cleared) {
 +						error = "The previous Cruise course could not be cleared. Cruise was not started."; return -1;
 +					}
-+					REX::INFO("captain 0.5.25: CRUISE cleared inherited course {:08X} before starting {:08X}", inherited, body);
++					REX::INFO("captain 0.5.26: CRUISE cleared inherited course {:08X} before starting {:08X}", inherited, body);
 +				}
 +				error = CaptainCheckCruise(body, shipId, origin);
 +				if (!error.empty()) return -1;
@@ -19526,23 +19645,23 @@ index 13caedd..f8e5600 100644
 +	}
 +	std::vector<Web::Block> CaptainCruiseList(bool systemMap)
 +	{
-+		REX::INFO("captain 0.5.25: indexed local discovery begin map={}", systemMap);
++		REX::INFO("captain 0.5.26: indexed local discovery begin map={}", systemMap);
 +		auto* ship = CaptainAboard();
-+		REX::INFO("captain 0.5.25: aboard={}", ship != nullptr);
++		REX::INFO("captain 0.5.26: aboard={}", ship != nullptr);
 +		if (!ship) return {Web::Paragraph("Board your home ship in space."), Web::Link("Back to cruise", "cruise")};
 +		std::uint32_t currentBody=0;
 +		using BodyFn = std::uint32_t* (*)(std::uint32_t*, void*);
-+		REX::INFO("captain 0.5.25: resolving ship body");
++		REX::INFO("captain 0.5.26: resolving ship body");
 +		reinterpret_cast<BodyFn>(REL::ID(1015263).address())(&currentBody,ship);
-+		REX::INFO("captain 0.5.25: ship body={:08X}",currentBody);
++		REX::INFO("captain 0.5.26: ship body={:08X}",currentBody);
 +		const auto star = CaptainStarOf(currentBody);
-+		REX::INFO("captain 0.5.25: ship star={:08X}", star);
++		REX::INFO("captain 0.5.26: ship star={:08X}", star);
 +		if (!star || !CaptainValidStar(star)) return {Web::Paragraph("Current system unavailable."), Web::Link("Back to cruise", "cruise")};
 +		// Avoid scanning the live TESForm hash table, or resolving every planet through
 +		// native galaxy functions while a system transition may still be settling.
 +		const auto& index = CaptainBodyIndex();
 +		const auto& stars = CaptainStarIndex();
-+		REX::INFO("captain 0.5.25: master index bodies={} stars={}", index.size(), stars.size());
++		REX::INFO("captain 0.5.26: master index bodies={} stars={}", index.size(), stars.size());
 +		const auto it = stars.find(star);
 +		std::uint32_t numeric = 0;
 +		if (star == 0x5E5CBu) numeric = 0; // Sol: observed numeric system ID
@@ -19558,7 +19677,7 @@ index 13caedd..f8e5600 100644
 +			bodies.emplace_back(CaptainFormName(id),id);
 +		}
 +		std::sort(bodies.begin(), bodies.end());
-+		REX::INFO("captain 0.5.25: indexed list star={:08X} numeric={:08X} matched={}", star, numeric, bodies.size());
++		REX::INFO("captain 0.5.26: indexed list star={:08X} numeric={:08X} matched={}", star, numeric, bodies.size());
 +		std::vector<Web::Block> out{Web::Pair("Current system", CaptainFormName(star)), Web::Heading("Planets and moons")};
 +		const CaptainOrbits::Index* orbits = systemMap ? &index : nullptr;
 +		if (systemMap) {
@@ -19568,7 +19687,7 @@ index 13caedd..f8e5600 100644
 +				char hex[16]; std::snprintf(hex,sizeof(hex),"%08X",currentBody);
 +				out.push_back(Web::Pair("Current body target",std::string("@cc:cruise-go:")+hex));
 +			}
-+			REX::INFO("captain 0.5.25: current body candidate={:08X}",currentBody);
++			REX::INFO("captain 0.5.26: current body candidate={:08X}",currentBody);
 +		}
 +		for (const auto& [name, id] : bodies) {
 +			char hex[16]; std::snprintf(hex,sizeof(hex),"%08X",id);
@@ -19690,7 +19809,7 @@ index 13caedd..f8e5600 100644
 +		if (!status || status() != 3 || !GetModuleHandleW(L"FTLSeamless.dll")) return "FTL and RemoteGravJump automatic mode must be active.";
 +		const auto idleError = CaptainIdleError(ship);
 +		if (!idleError.empty()) {
-+			REX::INFO("captain 0.5.25: jump gate ship={:08X} reason={}", shipId, idleError);
++			REX::INFO("captain 0.5.26: jump gate ship={:08X} reason={}", shipId, idleError);
 +			return idleError;
 +		}
 +		if (reinterpret_cast<bool (*)()>(REL::ID(1016812).address())()) return "Disengage cruise first.";
@@ -19859,7 +19978,7 @@ index 419b596..94ee934 100644
  	// player level (0 if the player is not ready); used for the level-up message
  	int PlayerLevel();
 diff --git a/plugin/src/ui.cpp b/plugin/src/ui.cpp
-index f845d6b..9c14067 100644
+index f845d6b..3464f6b 100644
 --- a/plugin/src/ui.cpp
 +++ b/plugin/src/ui.cpp
 @@ -13,6 +13,10 @@
@@ -22061,7 +22180,7 @@ index f845d6b..9c14067 100644
 +				g_webLinks.clear();
 +				g_sel.page = -1;
 +				CaptainRefreshHome();
-+				Log("captain 0.5.25: default landing page opened (flight controls and quests)");
++				Log("captain 0.5.26: default landing page opened (flight controls and quests)");
 +			} else {
 +				Log("captain: default landing page unavailable; showing app grid");
 +			}
@@ -25896,15 +26015,16 @@ index 2b4cd28..4a5a6cd 100644
 +    add_cxflags("/utf-8")
 diff --git a/tools/build_captain_monitor_assets.py b/tools/build_captain_monitor_assets.py
 new file mode 100644
-index 0000000..011d62f
+index 0000000..f2a8167
 --- /dev/null
 +++ b/tools/build_captain_monitor_assets.py
-@@ -0,0 +1,302 @@
-+"""Build the optional Captain monitor from the user's unmodified world slate NIF.
+@@ -0,0 +1,480 @@
++"""Build the optional Captain monitors from the user's unmodified world slate NIF.
 +
 +No external geometry, stock texture or vanilla material is copied or replaced.
-+The new NIF refers to the game's existing geometry and a dedicated monitor
-+material/texture. World monitors share this channel, separate from the handheld.
++The small slate is preserved. The separate upright wall console has transformed
++geometry bounds and fixed, matching collision. Both refer to the game's existing
++geometry and dedicated monitor material/texture, separate from the handheld.
 +
 +python tools/build_captain_monitor_assets.py --source-nif DataSlate01.nif \
 +    --source-material PhoneScreenEmissive.mat --output addon
@@ -25916,16 +26036,25 @@ index 0000000..011d62f
 +import json
 +import re
 +import struct
++import zlib
 +from pathlib import Path
 +
 +MODEL = r"CaptainControls\CaptainMonitorPrototype.nif"
++WALL_MODEL = r"CaptainControls\CaptainWallConsole.nif"
 +SCREEN = r"Materials\CaptainControls\CaptainMonitorScreen.mat"
 +TEXTURE = r"Textures\CaptainControls\CaptainMonitorScreen.dds"
 +SOURCE_SCREEN = r"Materials\PhoneTest\PhoneScreenEmissive.mat"
 +SOURCE_TEXTURE = r"Data\Textures\PhoneTest\PhoneScreenTest.dds"
++OWN_ID_XOR = 0x43434D00  # dedicated monitor namespace; preserve native resource type/family
 +WIDTH, HEIGHT = 760, 1340  # must match Screen::MonitorWidth / MonitorHeight
 +HIDDEN = r"Materials\Common\Utility\Decal_Blank_Off01.mat"
 +BASE_ID = 0x01000800
++WALL_ID = 0x01000801
++RECIPE_ID = 0x01000802
++DECORATIONS_ID = 0x00293ADF  # Starfield.esm / OutpostCategoryDecorations
++WALL_SNAP_TEMPLATE_ID = 0x00178A4D  # verified in the user's installed Starfield.esm
++WALL_SNAP_TEMPLATE_EDITOR_ID = "OutpostSnap_Generic_WallAttach01_180"
++WALL_SNAP_NODE_ID = 0x0002CB0E  # defaultNode_AttachToWall01
 +FORM_VERSION = 0x0245
 +
 +
@@ -25976,12 +26105,69 @@ index 0000000..011d62f
 +    return string_start, pos, strings, blocks
 +
 +
++def material_id(path: str) -> int:
++    """Starfield's path ID: reflected CRC32, zero initial/final XOR.
++
++    The full game-relative material path is lowercase with backslashes.
++    Verified against all five stock world-slate IDs and three independent
++    SFME material-path examples. This is separate from a .mat's res: IDs.
++    """
++    path = path.replace("/", "\\").lower()
++    if not path.startswith("materials\\") or not path.endswith(".mat") or "\0" in path:
++        raise ValueError("Expected a game-relative material path")
++    return zlib.crc32(path.encode("ascii"), 0xFFFFFFFF) ^ 0xFFFFFFFF
++
++
++def material_bindings(strings, blocks):
++    """Validate the known five-part world-slate layout and follow actual refs.
++
++    This deliberately supports only the collected 189-byte BSGeometry form
++    with one extra-data link. It does not search for coincidental integer
++    values or assume a material belongs to the previous/next block.
++    """
++    bindings = []
++    used_extras, used_shaders = set(), set()
++    for geometry_index, (kind, geometry) in enumerate(blocks):
++        if kind != "BSGeometry":
++            continue
++        if len(geometry) != 189 or struct.unpack_from("<I", geometry, 4)[0] != 1:
++            raise ValueError("Unsupported world-slate geometry/extra-data layout")
++        extra_index = struct.unpack_from("<i", geometry, 8)[0]
++        shader_index = struct.unpack_from("<i", geometry, 120)[0]
++        if not 0 <= extra_index < len(blocks) or not 0 <= shader_index < len(blocks):
++            raise ValueError("Out-of-range world-slate material link")
++        if extra_index in used_extras or shader_index in used_shaders:
++            raise ValueError("Shared/ambiguous world-slate material link")
++        extra_kind, extra = blocks[extra_index]
++        shader_kind, shader = blocks[shader_index]
++        if extra_kind != "NiIntegerExtraData" or len(extra) != 8:
++            raise ValueError("Expected the geometry's integer MaterialID extra")
++        name_index, value = struct.unpack("<II", extra)
++        if name_index >= len(strings) or strings[name_index] != b"MaterialID":
++            raise ValueError("Expected a named MaterialID extra")
++        if shader_kind != "BSLightingShaderProperty" or len(shader) != 12:
++            raise ValueError("Expected the geometry's bounded material shader")
++        path_index, extra_count, controller = struct.unpack("<IIi", shader)
++        if path_index >= len(strings) or extra_count != 0 or controller != -1:
++            raise ValueError("Unsupported material shader name/links")
++        path = strings[path_index].decode("ascii")
++        if value != material_id(path):
++            raise ValueError(f"Material path/ID mismatch on geometry {geometry_index}: {path}")
++        used_extras.add(extra_index)
++        used_shaders.add(shader_index)
++        bindings.append((geometry_index, extra_index, path_index))
++    if len(bindings) != 5:
++        raise ValueError("Expected exactly five validated world-slate material bindings")
++    return bindings
++
++
 +def patch_nif(data: bytes) -> bytes:
 +    start, end, strings, blocks = nif_parts(data)
 +    if blocks[0][0] != "NiNode" or sum(t == "BSGeometry" for t, _ in blocks) != 5:
 +        raise ValueError("Expected the five-part world DataSlate01, not an animation/first-person model")
 +    if not any(t == "bhkPhysicsSystem" for t, _ in blocks):
 +        raise ValueError("The world panel must retain the original collision")
++    bindings = material_bindings(strings, blocks)
 +    changes = {
 +        b"dataslate01": b"CaptainMonitorPrototypeRoot",
 +        b"materials\\items\\dataslate\\dataslatescreen_01.mat": SCREEN.encode("ascii"),
@@ -25998,12 +26184,25 @@ index 0000000..011d62f
 +            result.append(value)
 +    if any(n != 1 for n in found.values()):
 +        raise ValueError(f"Expected exactly one root, face and display material: {found}")
++    patched_blocks = list(blocks)
++    changed_ids = set()
++    for _, extra_index, path_index in bindings:
++        if result[path_index] == strings[path_index]:
++            continue
++        kind, extra = blocks[extra_index]
++        patched_blocks[extra_index] = (kind, extra[:4] + struct.pack("<I", material_id(result[path_index].decode("ascii"))))
++        changed_ids.add(extra_index)
++    if len(changed_ids) != 2:
++        raise ValueError("Expected exactly the screen and hidden-overlay material ID changes")
 +    table = struct.pack("<II", len(result), max(map(len, result)))
 +    table += b"".join(struct.pack("<I", len(s)) + s for s in result)
-+    out = data[:start] + table + data[end:]
++    block_start = len(data) - 8 - sum(len(payload) for _, payload in blocks)
++    out = data[:start] + table + data[end:block_start]
++    out += b"".join(payload for _, payload in patched_blocks) + data[-8:]
 +    _, _, _, after = nif_parts(out)
-+    if after != blocks:
-+        raise AssertionError("Geometry, collision, transforms and block payloads must be unchanged")
++    if after != patched_blocks or any(after[i] != blocks[i] for i in range(len(blocks)) if i not in changed_ids):
++        raise AssertionError("Only the two associated material ID payloads may change")
++    material_bindings(result, after)
 +    return out
 +
 +
@@ -26029,8 +26228,13 @@ index 0000000..011d62f
 +        raise ValueError("Unexpected source material object graph")
 +    ids = {}
 +    for old in own_ids:
-+        digest = hashlib.sha256((SCREEN + "\0" + old).encode("ascii")).hexdigest()[:24].upper()
-+        ids[old] = "res:" + ":".join(digest[i:i + 8] for i in range(0, 24, 8))
++        first, second, third = old[4:].split(":")
++        # Native REL137052 emits generated resource IDs with an A0..A7 tagged
++        # third word. It is not 96 unconstrained GUID bits. The working
++        # upstream clone changes only the first word; use the same technique.
++        if int(third, 16) & 0xF8000000 != 0xA0000000:
++            raise ValueError("Expected the verified native generated-resource ID type")
++        ids[old] = f"res:{int(first, 16) ^ OWN_ID_XOR:08X}:{second}:{third}"
 +    if set(ids.values()) & set(own_ids) or len(set(ids.values())) != len(own_ids):
 +        raise ValueError("Material identity collision")
 +    texture_paths = 0
@@ -26129,7 +26333,7 @@ index 0000000..011d62f
 +    return struct.pack("<4sIIIIHH", tag.encode("ascii"), len(body), flags, form_id, 0, FORM_VERSION, 0) + body
 +
 +
-+def make_plugin() -> bytes:
++def prototype_activator() -> bytes:
 +    # This is a new activator, not an override or a clone of the Ryujin quest
 +    # activator. No VMAD, scripts, linked refs, quests, keywords or behaviors.
 +    # Bounds are the stock DataSlate01 bounds from its authored world activator.
@@ -26140,36 +26344,99 @@ index 0000000..011d62f
 +    body += sub("FLLD", struct.pack("<I", 1))
 +    body += text("ATTX", "Captain Controls")
 +    body += sub("FNAM", struct.pack("<H", 0)) + sub("JNAM", struct.pack("<H", 360))
-+    acti = record("ACTI", body, BASE_ID)
-+    group = struct.pack("<4sI4sIII", b"GRUP", len(acti) + 24, b"ACTI", 0, 0, 0) + acti
-+    header = sub("HEDR", struct.pack("<fII", 0.96, 2, BASE_ID + 1))
++    return record("ACTI", body, BASE_ID)
++
++
++def group(tag: str, records: bytes) -> bytes:
++    return struct.pack("<4sI4sIII", b"GRUP", len(records) + 24, tag.encode("ascii"), 0, 0, 0) + records
++
++
++def wall_activator(bounds: list[float], snap_template: int = WALL_SNAP_TEMPLATE_ID) -> bytes:
++    """New form only. The original slate form and its model stay untouched.
++
++    Bounds use the geometry helper's transformed model-space meters. The
++    default SNTP was decoded from the user's installed Starfield.esm: its one
++    wall-attachment node has zero offset/rotation and no parent. The historical
++    "_180" suffix is not its actual rotation; it leaves our upright model as is.
++    """
++    if len(bounds) != 6 or not all(-20.0 < v < 20.0 for v in bounds):
++        raise ValueError("Invalid wall-console bounds")
++    if any(bounds[i] >= bounds[i + 3] for i in range(3)):
++        raise ValueError("Empty or inverted wall-console bounds")
++    if not 0 < snap_template < 0x01000000:
++        raise ValueError("Wall snap template must be a nonzero Starfield.esm form")
++    body = text("EDID", "CaptainWallConsole")
++    body += sub("OBND", struct.pack("<6f", *bounds)) + sub("ODTY", struct.pack("<f", 0.0))
++    body += sub("SNTP", struct.pack("<I", snap_template))
++    body += text("FULL", "Captain Wall Console") + text("MODL", WALL_MODEL)
++    body += sub("FLLD", struct.pack("<I", 1))
++    body += text("ATTX", "Captain Controls")
++    # No displacement / ignored by sandbox: the panel is a fixed fixture.
++    body += sub("FNAM", struct.pack("<H", 3)) + sub("JNAM", struct.pack("<H", 360))
++    return record("ACTI", body, WALL_ID)
++
++
++def wall_recipe() -> bytes:
++    """Direct Decorations entry, no vanilla category/list override or unlock.
++
++    First FNAM is the actual Workshop discovery category. BNAM alone does not
++    admit an entry. Empty component requirements deliberately make this console
++    free to build. NNAM/SNAM/TNAM/DATA follow the Starfield COBJ schema.
++    """
++    body = text("EDID", "co_CaptainWallConsole")
++    body += sub("BNAM", struct.pack("<I", DECORATIONS_ID))
++    body += sub("CNAM", struct.pack("<I", WALL_ID))
++    body += sub("NNAM", struct.pack("<H", 1))
++    body += sub("SNAM", struct.pack("<f", 100.0))
++    body += sub("TNAM", b"\0") + sub("DATA", struct.pack("<I", 0))
++    body += sub("FNAM", struct.pack("<I", DECORATIONS_ID))
++    return record("COBJ", body, RECIPE_ID)
++
++
++def make_plugin(wall_bounds: list[float] | None = None, wall_snap_template: int = WALL_SNAP_TEMPLATE_ID) -> bytes:
++    """Keep the old one-form output available for regression comparison."""
++    activators = prototype_activator()
++    groups = group("ACTI", activators)
++    record_count, next_id = 2, BASE_ID + 1
++    description = "Optional experimental Captain monitor; dedicated new activator"
++    if wall_bounds is not None:
++        groups = group("ACTI", activators + wall_activator(wall_bounds, wall_snap_template))
++        groups += group("COBJ", wall_recipe())
++        record_count, next_id = 5, RECIPE_ID + 1
++        description = "Captain monitors: original slate and buildable upright wall console"
++    header = sub("HEDR", struct.pack("<fII", 0.96, record_count, next_id))
 +    header += text("CNAM", "CaptainControls")
-+    header += text("SNAM", "Optional experimental Captain monitor; dedicated new activator")
++    header += text("SNAM", description)
 +    header += text("MAST", "Starfield.esm") + text("BNAM", "Main") + sub("INCC", struct.pack("<I", 0))
-+    return record("TES4", header, flags=0x101) + group
++    return record("TES4", header, flags=0x101) + groups
 +
 +
-+def build(source: Path, output: Path, source_material: Path):
++def build(source: Path, output: Path, source_material: Path, wall_snap_template: int = WALL_SNAP_TEMPLATE_ID):
++    from captain_wall_geometry import build_wall_nif
++
 +    data = source.read_bytes()
 +    nif = patch_nif(data)
++    wall_nif, wall_report = build_wall_nif(nif)
 +    material_source = source_material.read_bytes()
 +    material = monitor_material(material_source)
 +    texture = idle_dds()
++    plugin = make_plugin(wall_report["bounds_meters"], wall_snap_template)
 +    model_path = output / "Meshes" / "CaptainControls" / "CaptainMonitorPrototype.nif"
 +    model_path.parent.mkdir(parents=True, exist_ok=True)
 +    model_path.write_bytes(nif)
++    (model_path.parent / "CaptainWallConsole.nif").write_bytes(wall_nif)
 +    material_path = output / Path(SCREEN.replace("\\", "/"))
 +    texture_path = output / Path(TEXTURE.replace("\\", "/"))
 +    material_path.parent.mkdir(parents=True, exist_ok=True)
 +    texture_path.parent.mkdir(parents=True, exist_ok=True)
 +    material_path.write_bytes(material)
 +    texture_path.write_bytes(texture)
-+    plugin = make_plugin()
 +    (output / "CaptainMonitorPrototype.esm").write_bytes(plugin)
 +    report = {
-+        "feature": "optional-world-monitor-prototype",
++        "feature": "optional-world-monitors-and-buildable-wall-console",
 +        "source_nif_sha256": hashlib.sha256(data).hexdigest(),
 +        "model_sha256": hashlib.sha256(nif).hexdigest(),
++        "wall_model_sha256": hashlib.sha256(wall_nif).hexdigest(),
 +        "source_material_sha256": hashlib.sha256(material_source).hexdigest(),
 +        "material_sha256": hashlib.sha256(material).hexdigest(),
 +        "texture_sha256": hashlib.sha256(texture).hexdigest(),
@@ -26177,19 +26444,47 @@ index 0000000..011d62f
 +        "base_editor_id": "CaptainMonitorPrototype",
 +        "base_local_form_id": "0x800",
 +        "model": MODEL,
++        "wall_model": WALL_MODEL,
++        "wall_base_editor_id": "CaptainWallConsole",
++        "wall_base_local_form_id": "0x801",
++        "wall_recipe_editor_id": "co_CaptainWallConsole",
++        "wall_recipe_local_form_id": "0x802",
++        "wall_category": "Starfield.esm:0x00293ADF / OutpostCategoryDecorations",
++        "wall_snap_template": f"Starfield.esm:0x{wall_snap_template:08X}",
++        "wall_snap_evidence": {
++            "editor_id": WALL_SNAP_TEMPLATE_EDITOR_ID,
++            "source": "decoded STMP/STND groups from the user's installed Starfield.esm",
++            "source_stmp_group_sha256": "60bb184bb3a61ffdc053926b3c7b93ef5982268bf780271220bf57bc58b01bc7",
++            "source_stnd_group_sha256": "c110a41e9af8522a93790b4195397e1076cbfb38a39e744fea10e40c1a679af0",
++            "node_form": f"Starfield.esm:0x{WALL_SNAP_NODE_ID:08X}",
++            "node_editor_id": "defaultNode_AttachToWall01",
++            "node_offset": [0.0, 0.0, 0.0],
++            "node_rotation_degrees": [0.0, 0.0, 0.0],
++            "parent_template": None,
++            "model_face_axis": "-Y",
++            "model_up_axis": "+Z",
++            "model_rear_plane": "Y=0",
++            "in_game_facing_tested": False,
++        } if wall_snap_template == WALL_SNAP_TEMPLATE_ID else {
++            "source": "explicit caller override; caller must verify this template and its orientation"
++        },
++        "wall_geometry": wall_report,
++        "wall_resource_cost": 0,
 +        "external_geometry_unchanged": True,
 +        "geometry_paths": sorted({"geometries/" + m.decode().replace("\\", "/") + ".mesh" for m in
 +            re.findall(rb"[a-f0-9]{20}[\\/][a-f0-9]{20}", data, re.I)}),
 +        "dedicated_material": SCREEN,
++        "dedicated_material_path_id": f"0x{material_id(SCREEN):08X}",
 +        "dedicated_texture": TEXTURE,
 +        "texture_size": [WIDTH, HEIGHT],
 +        "texture_format": "R8G8B8A8_UNORM, one mip, opaque neutral standby",
 +        "handheld_material_and_texture_unchanged": True,
 +        "shared_by_world_monitors": True,
 +        "hides_world_display": HIDDEN,
++        "hidden_material_path_id": f"0x{material_id(HIDDEN):08X}",
 +        "no_vanilla_overrides": True,
 +        "no_script_or_quest_behavior": True,
-+        "validation": "format and unchanged-block checks; in-game placement/render test pending",
++        "validation": "material IDs, preserved slate, transformed wall geometry/collision and record schema checked; in-game placement/render test pending",
 +    }
 +    (output.parent / "ASSET_BUILD.json").write_text(json.dumps(report, indent=2) + "\n")
 +    return report
@@ -26200,8 +26495,304 @@ index 0000000..011d62f
 +    parser.add_argument("--source-nif", type=Path, required=True)
 +    parser.add_argument("--source-material", type=Path, required=True)
 +    parser.add_argument("--output", type=Path, required=True)
++    parser.add_argument("--wall-snap-template", type=lambda s: int(s, 0), default=WALL_SNAP_TEMPLATE_ID,
++                        help="Starfield.esm wall STMP form ID; defaults to verified 0x00178A4D (identity wall node)")
 +    args = parser.parse_args()
-+    print(json.dumps(build(args.source_nif, args.output, args.source_material), indent=2))
++    print(json.dumps(build(args.source_nif, args.output, args.source_material, args.wall_snap_template), indent=2))
+diff --git a/tools/captain_wall_geometry.py b/tools/captain_wall_geometry.py
+new file mode 100644
+index 0000000..6e2c501
+--- /dev/null
++++ b/tools/captain_wall_geometry.py
+@@ -0,0 +1,288 @@
++"""Make the separate, fixed Captain wall console from the verified slate NIF.
++
++The five external meshes, UVs and material bindings are preserved.  Visual
++nodes receive a uniform transform; the actual Havok hull receives the SAME
++transform, including its planes and convex radius.  The root stays identity
++so collision is not relying on the engine honoring a scaled NIF root.
++
++This intentionally accepts only the collected vanilla DataSlate01 collision
++layout.  Its SHA256 guard prevents silently applying offsets to another
++Havok SDK/layout.  Field meanings were checked against this file's embedded
++TYPE reflection, and fixed-body values against the user's collected vanilla
++consoletabletop_opm_large01, chairplastic01 and other static NIFs.
++"""
++from __future__ import annotations
++
++import hashlib
++import itertools
++import math
++import struct
++
++
++SCALE = 4.0
++ROOT_NAME = b"CaptainWallConsoleRoot"
++SOURCE_COLLISION_SHA256 = "e9291f91025ce668df8022a22b4b98c42b9f9b59e6b7374f8bc192d9caa86035"
++ROTATION = (1.0, 0.0, 0.0, 0.0, 0.0, -1.0, 0.0, 1.0, 0.0)
++IDENTITY = (1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0)
++
++
++def _rotate(v):
++    return (v[0], -v[2], v[1])
++
++
++def _point(v, translation):
++    return tuple(SCALE * x + t for x, t in zip(_rotate(v), translation))
++
++
++def _dot(a, b):
++    return sum(x * y for x, y in zip(a, b))
++
++
++def _matmul(a, b):
++    return tuple(sum(a[r * 3 + k] * b[k * 3 + c] for k in range(3))
++                 for r in range(3) for c in range(3))
++
++
++def _close(a, b, eps=1e-6):
++    return len(a) == len(b) and all(abs(x - y) <= eps for x, y in zip(a, b))
++
++
++def _transform_offset(payload):
++    count = struct.unpack_from("<I", payload, 4)[0]
++    if count != 1:
++        raise ValueError("Unsupported slate extra-data layout")
++    return 16 + 4 * count
++
++
++def _node_transform(payload):
++    offset = _transform_offset(payload)
++    return (struct.unpack_from("<3f", payload, offset),
++            struct.unpack_from("<9f", payload, offset + 12),
++            struct.unpack_from("<f", payload, offset + 48)[0])
++
++
++def _geometry_corners(payload):
++    if len(payload) != 189:
++        raise ValueError("Unsupported slate geometry layout")
++    translation, rotation, scale = _node_transform(payload)
++    center = struct.unpack_from("<3f", payload, 92)
++    extent = struct.unpack_from("<3f", payload, 104)
++    if not all(math.isfinite(x) for x in (*translation, *rotation, scale, *center, *extent)):
++        raise ValueError("Non-finite slate transform or bounds")
++    if scale <= 0 or any(x < 0 for x in extent):
++        raise ValueError("Invalid slate scale or bounds")
++    for signs in itertools.product((-1, 1), repeat=3):
++        corner = tuple(c + s * e for c, s, e in zip(center, signs, extent))
++        yield tuple(translation[r] + scale * sum(rotation[3 * r + k] * corner[k]
++                                               for k in range(3)) for r in range(3))
++
++
++def _bounds(points):
++    points = list(points)
++    return ([min(v[i] for v in points) for i in range(3)],
++            [max(v[i] for v in points) for i in range(3)])
++
++
++def _chunks(data):
++    """Strictly walk the bounded 2019 Havok TAG0 container, not byte searches."""
++    result = {}
++
++    def walk(start, end):
++        cursor = start
++        while cursor < end:
++            if cursor + 8 > end:
++                raise ValueError("Truncated Havok chunk header")
++            size_flags = struct.unpack_from(">I", data, cursor)[0]
++            size = size_flags & 0x00FFFFFF
++            name = data[cursor + 4:cursor + 8]
++            if size < 8 or cursor + size > end or name in result:
++                raise ValueError("Invalid or duplicate Havok chunk")
++            result[name] = (cursor + 8, cursor + size)
++            if name in (b"TAG0", b"TYPE", b"INDX"):
++                walk(cursor + 8, cursor + size)
++            cursor += size
++        if cursor != end:
++            raise ValueError("Misaligned Havok chunk boundary")
++
++    if struct.unpack_from("<I", data)[0] != len(data) - 4:
++        raise ValueError("Invalid physics-system length")
++    walk(4, len(data))
++    if result.get(b"SDKV") is None or data[slice(*result[b"SDKV"])] != b"20190200":
++        raise ValueError("Unsupported Havok SDK")
++    return result
++
++
++def _fixed_collision(source, translation):
++    if hashlib.sha256(source).hexdigest() != SOURCE_COLLISION_SHA256:
++        raise ValueError("Expected the verified vanilla DataSlate01 Havok collision")
++    chunks = _chunks(source)
++    data_start, data_end = chunks[b"DATA"]
++    item_start, item_end = chunks[b"ITEM"]
++    items = list(struct.iter_unpack("<III", source[item_start:item_end]))
++    expected = ((0, 0, 0), (0x10000001, 0, 1), (0x20000004, 112, 1),
++                (0x20000007, 192, 1), (0x20000009, 304, 1),
++                (0x10000040, 496, 1), (0x10000034, 992, 1),
++                (0x1000004A, 1072, 1), (0x2000004C, 608, 8),
++                (0x20000031, 704, 6), (0x2000004F, 800, 6),
++                (0x2000000D, 832, 24), (0x20000052, 864, 24),
++                (0x20000052, 960, 8), (0x20000057, 1120, 1),
++                (0x10000059, 1136, 1))
++    if tuple(items) != expected or data_end - data_start != 1200:
++        raise ValueError("Unsupported slate Havok ITEM layout")
++    data = bytearray(source)
++    permitted = set()
++
++    def put(fmt, relative, *values):
++        offset = data_start + relative
++        raw = struct.pack(fmt, *values)
++        if not data_start <= offset <= offset + len(raw) <= data_end:
++            raise ValueError("Physics edit outside DATA")
++        data[offset:offset + len(raw)] = raw
++        permitted.update(range(offset, offset + len(raw)))
++
++    # Values copied from the verified stock static console/chair body schema.
++    # Retain array item IDs and the relocation tables.  Null references leave
++    # old dynamic metadata unreferenced rather than rebuilding the container.
++    put("<Q", 40, 0)              # physics system: no motion-properties array
++    put("<I", 304 + 8, 0)         # body collision flags
++    put("<I", 304 + 16, 1)        # static collision filter/layer
++    put("<B", 304 + 40, 0)        # fixed motion type
++    put("<f", 304 + 112, 0.0)     # fixed body mass
++    put("<Q", 304 + 120, 0)       # no dynamic mass-distribution reference
++    put("<H", 304 + 136, 0xFFFF)  # no motion-properties entry
++
++    # Body transform is identity in the validated source.  Bake the shape
++    # instead of mixing body-space/node-space transform interpretations.
++    if (not _close(struct.unpack_from("<4f", source, data_start + 352), (0, 0, 0, 0))
++            or not _close(struct.unpack_from("<4f", source, data_start + 368), (0, 0, 0, 1))):
++        raise ValueError("Expected identity slate collision body transform")
++    old_vertices = [struct.unpack_from("<3f", source, data_start + 608 + 12 * i)
++                    for i in range(8)]
++    old_planes = [struct.unpack_from("<4f", source, data_start + 704 + 16 * i)
++                  for i in range(6)]
++    for i, vertex in enumerate(old_vertices):
++        put("<3f", 608 + 12 * i, *_point(vertex, translation))
++    for i, plane in enumerate(old_planes):
++        normal = _rotate(plane[:3])
++        distance = SCALE * plane[3] - _dot(normal, translation)
++        put("<4f", 704 + 16 * i, *normal, distance)
++    radius = struct.unpack_from("<f", source, data_start + 496 + 32)[0]
++    put("<f", 496 + 32, SCALE * radius)
++    # hkHalf16 is the upper half of a float32 (not IEEE half precision).
++    old_half = struct.unpack_from("<H", source, data_start + 496 + 56)[0]
++    penetration = struct.unpack("<f", struct.pack("<I", old_half << 16))[0]
++    new_half = struct.unpack("<I", struct.pack("<f", penetration * SCALE))[0] >> 16
++    put("<H", 496 + 56, new_half)
++
++    changed = {i for i, (a, b) in enumerate(zip(source, data)) if a != b}
++    if not changed <= permitted or len(data) != len(source):
++        raise AssertionError("Unexpected collision changes")
++    if _chunks(bytes(data)) != chunks:
++        raise AssertionError("Collision chunk structure changed")
++    vertices = [struct.unpack_from("<3f", data, data_start + 608 + 12 * i) for i in range(8)]
++    planes = [struct.unpack_from("<4f", data, data_start + 704 + 16 * i) for i in range(6)]
++    for plane in planes:
++        if abs(_dot(plane[:3], plane[:3]) - 1) > 1e-6:
++            raise AssertionError("Collision plane is not normalized")
++        residuals = [_dot(plane[:3], vertex) + plane[3] for vertex in vertices]
++        if max(residuals) > 1e-6 or sum(abs(r) < 1e-6 for r in residuals) != 4:
++            raise AssertionError("Collision plane no longer matches its four hull vertices")
++    lo, hi = _bounds(vertices)
++    new_radius = SCALE * radius
++    return bytes(data), {
++        "source_collision_sha256": SOURCE_COLLISION_SHA256,
++        "collision_sha256": hashlib.sha256(data).hexdigest(),
++        "motion_type": "fixed (0), matched to collected stock static console/chair",
++        "collision_layer": 1,
++        "hull_vertex_count": 8,
++        "hull_plane_count": 6,
++        "convex_radius_meters": new_radius,
++        "collision_core_bounds_meters": [lo, hi],
++        "collision_bounds_meters": [[x - new_radius for x in lo], [x + new_radius for x in hi]],
++        "collision_bounds_include_convex_radius": True,
++        "rear_clearance_from_wall_meters": -(hi[1] + new_radius),
++        "topology_and_relocations_unchanged": True,
++        "unused_dynamic_metadata_retained": True,
++    }
++
++
++def build_wall_nif(patched_slate_bytes: bytes):
++    """Return (new_nif_bytes, report) from the material-patched small slate.
++
++    report['bounds_meters'] is [min_x,min_y,min_z,max_x,max_y,max_z], directly
++    suitable for Starfield's six-float OBND.  Root origin is the centre of the
++    back surface; the visible face points along local -Y, and +Z is up.
++    """
++    # Lazy import also permits the asset builder to import this module.
++    from build_captain_monitor_assets import nif_parts, material_bindings
++
++    start, end, strings, blocks = nif_parts(patched_slate_bytes)
++    if len(blocks) != 19 or blocks[0][0] != "NiNode" or strings[0] != b"CaptainMonitorPrototypeRoot":
++        raise ValueError("Expected the verified, material-patched Captain monitor")
++    if [kind for kind, _ in blocks].count("BSGeometry") != 5:
++        raise ValueError("Expected all five slate geometry nodes")
++    material_bindings(strings, blocks)
++    root_translation, root_rotation, root_scale = _node_transform(blocks[0][1])
++    if not _close(root_translation, (0, 0, 0)) or not _close(root_rotation, IDENTITY) or root_scale != 1:
++        raise ValueError("Expected identity slate root")
++    if blocks[2] != ("bhkNPCollisionObject", struct.pack("<I H I I", 0, 128, 3, 0)):
++        raise ValueError("Expected root-owned collision object and body zero")
++    corners = [corner for kind, payload in blocks if kind == "BSGeometry"
++               for corner in _geometry_corners(payload)]
++    lower, upper = _bounds(corners)
++    # Centre X/Z, align the furthest rear visual point with the wall at y=0.
++    translation = (-SCALE * (lower[0] + upper[0]) / 2,
++                   SCALE * lower[2],
++                   -SCALE * (lower[1] + upper[1]) / 2)
++    after = list(blocks)
++    root = bytearray(blocks[0][1])
++    struct.pack_into("<9f", root, _transform_offset(root) + 12, *IDENTITY)
++    after[0] = ("NiNode", bytes(root))
++    if blocks[1] != ("BSXFlags", struct.pack("<II", 1, 0x42)):
++        raise ValueError("Unexpected original slate BSX flags")
++    after[1] = ("BSXFlags", struct.pack("<II", 1, 0x02))
++    for i, (kind, payload) in enumerate(blocks):
++        if kind != "BSGeometry":
++            continue
++        pos, rot, scale = _node_transform(payload)
++        changed = bytearray(payload)
++        offset = _transform_offset(payload)
++        struct.pack_into("<3f9ff", changed, offset, *_point(pos, translation),
++                         *_matmul(ROTATION, rot), scale * SCALE)
++        if changed[:offset] != payload[:offset] or changed[offset + 52:] != payload[offset + 52:]:
++            raise AssertionError("Changed geometry outside its local transform")
++        after[i] = (kind, bytes(changed))
++    if blocks[3][0] != "bhkPhysicsSystem":
++        raise ValueError("Expected slate physics system")
++    collision, physics_report = _fixed_collision(blocks[3][1], translation)
++    after[3] = ("bhkPhysicsSystem", collision)
++    result_strings = [ROOT_NAME, *strings[1:]]
++    table = struct.pack("<II", len(result_strings), max(map(len, result_strings)))
++    table += b"".join(struct.pack("<I", len(s)) + s for s in result_strings)
++    block_start = len(patched_slate_bytes) - 8 - sum(len(b) for _, b in blocks)
++    result = (patched_slate_bytes[:start] + table + patched_slate_bytes[end:block_start]
++              + b"".join(b for _, b in after) + patched_slate_bytes[-8:])
++    _, _, check_strings, check_blocks = nif_parts(result)
++    if check_strings != result_strings or check_blocks != after:
++        raise AssertionError("Wall NIF round-trip validation failed")
++    material_bindings(check_strings, check_blocks)
++    wall_lower, wall_upper = _bounds(_point(p, translation) for p in corners)
++    actual_lower, actual_upper = _bounds(c for kind, b in after if kind == "BSGeometry"
++                                       for c in _geometry_corners(b))
++    if not _close(wall_lower + wall_upper, actual_lower + actual_upper):
++        raise AssertionError("Visual transform and wall bounds disagree")
++    report = {
++        "root": ROOT_NAME.decode(), "scale": SCALE,
++        "rotation_degrees_xyz": [90, 0, 0],
++        "translation_meters": list(translation),
++        "face_direction": "local -Y; local +Z is up",
++        "origin": "center of rear surface, rear at y=0",
++        "bounds_meters": wall_lower + wall_upper,
++        "dimensions_meters_xyz": [hi - lo for lo, hi in zip(wall_lower, wall_upper)],
++        "external_meshes_and_uvs_unchanged": True,
++        "material_bindings_unchanged": True,
++        "root_transform_identity": True,
++        "physics": physics_report,
++        "validation": "binary structure, source-layout guards, plane/hull consistency and visual/collision transforms checked; in-game placement/render pending",
++    }
++    return result, report
 diff --git a/tools/make_tablet_pose_graphs.py b/tools/make_tablet_pose_graphs.py
 new file mode 100644
 index 0000000..6f92a5f
@@ -26580,6 +27171,135 @@ index 0000000..bbbad71
 +    except (ContractError, OSError) as error:
 +        print(f"FAIL {error}", file=sys.stderr)
 +        raise SystemExit(1)
+diff --git a/tools/test_captain_wall_geometry.py b/tools/test_captain_wall_geometry.py
+new file mode 100644
+index 0000000..45957eb
+--- /dev/null
++++ b/tools/test_captain_wall_geometry.py
+@@ -0,0 +1,123 @@
++"""Validate the wall-console transform against a real collected slate NIF.
++
++Usage: python tools/test_captain_wall_geometry.py CaptainMonitorPrototype.nif
++The test needs the previous material-patched monitor; vanilla assets are not
++bundled with the source repository.
++"""
++from __future__ import annotations
++
++import json
++import math
++from pathlib import Path
++import struct
++import sys
++
++from build_captain_monitor_assets import nif_parts
++from captain_wall_geometry import build_wall_nif
++
++
++def _physics(nif):
++    blocks = nif_parts(nif)[3]
++    data = next(b for kind, b in blocks if kind == "bhkPhysicsSystem")
++    # Independent walking of top-level SDKV and DATA chunks.
++    assert data[8:12] == b"TAG0"
++    cursor = 12
++    while data[cursor + 4:cursor + 8] != b"DATA":
++        cursor += struct.unpack_from(">I", data, cursor)[0] & 0xFFFFFF
++    start = cursor + 8
++    return data, start
++
++
++def _volume(data, start):
++    vertices = [struct.unpack_from("<3f", data, start + 608 + 12 * i) for i in range(8)]
++    indices = data[start + 832:start + 856]
++    total = 0.0
++    for i in range(6):
++        first, count, _ = struct.unpack_from("<HBB", data, start + 800 + 4 * i)
++        polygon = [vertices[j] for j in indices[first:first + count]]
++        assert count == 4
++        for j in range(1, count - 1):
++            a, b, c = polygon[0], polygon[j], polygon[j + 1]
++            cross = (b[1] * c[2] - b[2] * c[1],
++                     b[2] * c[0] - b[0] * c[2],
++                     b[0] * c[1] - b[1] * c[0])
++            total += sum(x * y for x, y in zip(a, cross)) / 6
++    return total
++
++
++def check(source):
++    wall, report = build_wall_nif(source)
++    src_blocks, wall_blocks = nif_parts(source)[3], nif_parts(wall)[3]
++    assert len(src_blocks) == len(wall_blocks) == 19
++    geometry = [i for i, (kind, _) in enumerate(src_blocks) if kind == "BSGeometry"]
++    # Actual shader/MaterialID bindings, geometry counts/paths and bounds stay
++    # byte-for-byte identical; only local transforms and physics may change.
++    for i, ((kind, original), (new_kind, updated)) in enumerate(zip(src_blocks, wall_blocks)):
++        assert kind == new_kind
++        if i not in (0, 1, 3) and i not in geometry:
++            assert original == updated
++        if i in geometry:
++            assert original[:20] == updated[:20]
++            assert original[72:] == updated[72:]
++            assert struct.unpack_from("<f", updated, 68)[0] == 4.0
++            # Authored +Z face normal must become -Y without a mirror.
++            matrix = struct.unpack_from("<9f", updated, 32)
++            assert matrix == (1, 0, 0, 0, 0, -1, 0, 1, 0)
++    original, old_start = _physics(source)
++    updated, new_start = _physics(wall)
++    assert old_start == new_start
++    body = new_start + 304
++    assert struct.unpack_from("<I", updated, body + 8)[0] == 0
++    assert struct.unpack_from("<I", updated, body + 16)[0] == 1
++    assert updated[body + 40] == 0
++    assert struct.unpack_from("<f", updated, body + 112)[0] == 0
++    assert struct.unpack_from("<Q", updated, body + 120)[0] == 0
++    assert struct.unpack_from("<H", updated, body + 136)[0] == 65535
++    assert struct.unpack_from("<I", updated, body + 144)[0] == 0x7FFFFFFF
++    assert struct.unpack_from("<Q", updated, new_start + 40)[0] == 0
++    # A true rigid rotation and uniform 4x scale preserves signed orientation
++    # and multiplies enclosed hull volume by 4 cubed.
++    old_volume, new_volume = _volume(original, old_start), _volume(updated, new_start)
++    assert old_volume > 0
++    assert math.isclose(new_volume / old_volume, 64.0, rel_tol=1e-5)
++    assert original[old_start + 800:old_start + 992] == updated[new_start + 800:new_start + 992]
++    assert original[old_start + 1200:] == updated[new_start + 1200:]
++    # Havok's polytope vertices form the inset core.  Expand exactly once by
++    # convexRadius to get its collision surface; it must stay in front of y=0.
++    radius = struct.unpack_from("<f", updated, new_start + 528)[0]
++    core_max_y = max(struct.unpack_from("<3f", updated, new_start + 608 + 12 * i)[1]
++                     for i in range(8))
++    outer_max_y = core_max_y + radius
++    assert outer_max_y <= 0.0
++    assert math.isclose(outer_max_y, report["physics"]["collision_bounds_meters"][1][1], abs_tol=1e-8)
++    assert report["physics"]["collision_bounds_include_convex_radius"] is True
++    # Unrecognized physics data must be rejected before unsafe byte edits.
++    damaged = bytearray(source)
++    collision_offset = source.index(original)
++    damaged[collision_offset + old_start + 608] ^= 1
++    try:
++        build_wall_nif(bytes(damaged))
++    except ValueError:
++        pass
++    else:
++        raise AssertionError("Unknown collision data was accepted")
++    try:
++        build_wall_nif(wall)
++    except ValueError:
++        pass
++    else:
++        raise AssertionError("Already transformed wall model was accepted")
++    return {"result": "PASS", "geometry_nodes": len(geometry),
++            "hull_volume_ratio": new_volume / old_volume,
++            "rear_collision_clearance_meters": -outer_max_y,
++            "bounds_meters": report["bounds_meters"],
++            "checks": ["shader bindings and mesh references unchanged", "front normal upright without reflection",
++                       "fixed body configuration", "unchanged hull topology and TAG0 metadata",
++                       "positive hull volume scales by 64", "expanded collision stays in front of wall",
++                       "reject unknown/repeated transformation"]}
++
++
++if __name__ == "__main__":
++    if len(sys.argv) != 2:
++        raise SystemExit(__doc__)
++    print(json.dumps(check(Path(sys.argv[1]).read_bytes()), indent=2))
 diff --git a/tools/test_tablet_pose_graphs.py b/tools/test_tablet_pose_graphs.py
 new file mode 100644
 index 0000000..3e68bcd
@@ -26773,3 +27493,158 @@ index 0000000..3e68bcd
 +
 +if __name__ == "__main__":
 +    main()
+diff --git a/tools/validate_captain_monitor_plugin.py b/tools/validate_captain_monitor_plugin.py
+new file mode 100644
+index 0000000..8433643
+--- /dev/null
++++ b/tools/validate_captain_monitor_plugin.py
+@@ -0,0 +1,149 @@
++"""Independently walk and validate the generated Captain monitor plugin.
++
++This checks the delivered binary, not the generator's in-memory structures. It
++does not launch Starfield or claim that a particular wall accepts placement.
++
++python tools/validate_captain_monitor_plugin.py addon/CaptainMonitorPrototype.esm \
++    --baseline previous/CaptainMonitorPrototype.esm
++"""
++from __future__ import annotations
++
++import argparse
++import hashlib
++import json
++import struct
++from dataclasses import dataclass
++from pathlib import Path
++
++
++def require(condition, message):
++    if not condition:
++        raise ValueError(message)
++
++
++@dataclass
++class Record:
++    tag: str
++    form: int
++    flags: int
++    fields: list[tuple[str, bytes]]
++    raw: bytes
++
++    def field(self, name):
++        values = [value for tag, value in self.fields if tag == name]
++        require(len(values) == 1, f"{self.tag}:{self.form:08X}: expected exactly one {name}")
++        return values[0]
++
++    def text(self, name):
++        value = self.field(name)
++        require(value.endswith(b"\0") and b"\0" not in value[:-1], f"Invalid {name} text")
++        return value[:-1].decode("utf-8")
++
++
++def read_plugin(data):
++    require(len(data) <= 1024 * 1024, "Monitor plugin unexpectedly large")
++    records, groups = [], []
++
++    def fields(start, end):
++        out = []
++        pos = start
++        while pos < end:
++            require(pos + 6 <= end, "Truncated subrecord header")
++            tag = data[pos:pos + 4].decode("ascii")
++            length = struct.unpack_from("<H", data, pos + 4)[0]
++            require(pos + 6 + length <= end, "Subrecord exceeds enclosing record")
++            require(tag != "XXXX", "This bounded plugin should not need extended subrecords")
++            out.append((tag, data[pos + 6:pos + 6 + length]))
++            pos += 6 + length
++        return out
++
++    def walk(start, end, group_type=None):
++        pos = start
++        while pos < end:
++            require(pos + 24 <= end, "Truncated record/group header")
++            tag = data[pos:pos + 4].decode("ascii")
++            length = struct.unpack_from("<I", data, pos + 4)[0]
++            if tag == "GRUP":
++                require(group_type is None, "Unexpected nested group")
++                require(length >= 24 and pos + length <= end, "Invalid group extent")
++                label, kind = data[pos + 8:pos + 12].decode("ascii"), struct.unpack_from("<I", data, pos + 12)[0]
++                require(kind == 0, "Only top-level form groups expected")
++                groups.append(label)
++                walk(pos + 24, pos + length, label)
++                pos += length
++            else:
++                flags, form = struct.unpack_from("<II", data, pos + 8)
++                require(pos + 24 + length <= end, "Record exceeds enclosing group")
++                require(not flags & 0x40000, "Unexpected compressed record")
++                require(group_type == tag or tag == "TES4" and pos == 0, "Record is in wrong group")
++                raw = data[pos:pos + 24 + length]
++                records.append(Record(tag, form, flags, fields(pos + 24, pos + 24 + length), raw))
++                pos += 24 + length
++        require(pos == end, "Trailing/truncated bytes")
++
++    walk(0, len(data))
++    return records, groups
++
++
++def validate(plugin: Path, baseline: Path, expected_snap: int = 0x00178A4D):
++    data = plugin.read_bytes()
++    records, groups = read_plugin(data)
++    old_records, _ = read_plugin(baseline.read_bytes())
++    require([r.tag for r in records] == ["TES4", "ACTI", "ACTI", "COBJ"], "Unexpected form set/order")
++    require(groups == ["ACTI", "COBJ"], "Unexpected groups")
++    require([r.form for r in records] == [0, 0x01000800, 0x01000801, 0x01000802], "Unexpected local form identities")
++    header, slate, wall, recipe = records
++    require(header.flags == 0x101, "Expected non-localized small master")
++    require(header.text("MAST") == "Starfield.esm", "Unexpected master")
++    require(sum(tag == "MAST" for tag, _ in header.fields) == 1, "Extra master")
++    _, count, next_id = struct.unpack("<fII", header.field("HEDR"))
++    require(count == len(records) - 1 + len(groups), "HEDR record/group count mismatch")
++    require(next_id == 0x01000803, "HEDR next object identity mismatch")
++    old_slate = [r for r in old_records if r.tag == "ACTI" and r.form == 0x01000800]
++    require(len(old_slate) == 1 and slate.raw == old_slate[0].raw, "Existing slate record changed")
++    require(wall.flags == 0 and recipe.flags == 0, "Unexpected form flags")
++    require(wall.text("EDID") == "CaptainWallConsole", "Wall editor ID mismatch")
++    require(wall.text("FULL") == "Captain Wall Console", "Wall display name mismatch")
++    require(wall.text("MODL") == "CaptainControls\\CaptainWallConsole.nif", "Wall model mismatch")
++    require(wall.field("FLLD") == struct.pack("<I", 1), "Wall model flags changed")
++    require(wall.field("FNAM") == struct.pack("<H", 3), "Wall should have no displacement and be ignored by sandbox")
++    require(wall.field("JNAM") == struct.pack("<H", 360), "Wall activation angle changed")
++    bounds = struct.unpack("<6f", wall.field("OBND"))
++    require(all(-20 < n < 20 for n in bounds) and all(bounds[i] < bounds[i + 3] for i in range(3)), "Wall bounds invalid")
++    require(bounds[4] == 0.0, "Wall back should coincide with origin Y plane")
++    snap_fields = [value for tag, value in wall.fields if tag == "SNTP"]
++    require(len(snap_fields) == 1, "Wall must have exactly one snap template")
++    snap = struct.unpack("<I", snap_fields[0])[0]
++    require(snap == expected_snap and 0 < snap < 0x01000000, "Wall snap template mismatch or non-master ID")
++    require(not {tag for tag, _ in wall.fields} & {"VMAD", "SNBH", "CTDA"}, "Unexpected wall behavior/script/condition")
++    require(recipe.text("EDID") == "co_CaptainWallConsole", "Recipe editor ID mismatch")
++    require(recipe.field("CNAM") == struct.pack("<I", wall.form), "Recipe does not target wall")
++    for tag in ["BNAM", "FNAM"]:
++        require(recipe.field(tag) == struct.pack("<I", 0x00293ADF), f"{tag}: expected Decorations category")
++    require(recipe.field("NNAM") == b"\1\0", "Expected one built console")
++    require(len(recipe.field("SNAM")) == 4 and len(recipe.field("TNAM")) == 1 and len(recipe.field("DATA")) == 4, "COBJ schema width mismatch")
++    require(not {tag for tag, _ in recipe.fields} & {"FVPA", "CTDA", "RQPK", "JNAM"}, "Unexpected material/unlock/quota gate")
++    require(all(r.form >> 24 == 1 for r in records[1:]), "A vanilla override was introduced")
++    return {
++        "result": "PASS",
++        "plugin_sha256": hashlib.sha256(data).hexdigest(),
++        "baseline_slate_record_preserved_byte_for_byte": True,
++        "records": [{"type": r.tag, "form": f"{r.form:08X}"} for r in records[1:]],
++        "master": "Starfield.esm",
++        "category": "OutpostCategoryDecorations / 00293ADF",
++        "recipe_component_cost": 0,
++        "vanilla_overrides": 0,
++        "wall_snap_template": f"{snap:08X}",
++        "bounds_meters": list(bounds),
++        "limits": "Binary validation only. Wall alignment, placement, rendering, save/reload and interaction need in-game testing.",
++    }
++
++
++if __name__ == "__main__":
++    parser = argparse.ArgumentParser(description=__doc__)
++    parser.add_argument("plugin", type=Path)
++    parser.add_argument("--baseline", type=Path, required=True)
++    parser.add_argument("--expected-snap", type=lambda value: int(value, 0), default=0x00178A4D,
++                        help="Expected Starfield.esm wall template; defaults to captured 0x00178A4D")
++    args = parser.parse_args()
++    print(json.dumps(validate(args.plugin, args.baseline, args.expected_snap), indent=2))

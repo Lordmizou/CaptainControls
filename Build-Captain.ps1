@@ -1,8 +1,8 @@
 # Build a fresh Captain Controls overlay from the pinned StarPhone source snapshot.
 $ErrorActionPreference = 'Stop'
 $root = $PSScriptRoot
-$captainVersion = '0.5.25'
-$buildScriptRevision = '0.5.25'
+$captainVersion = '0.5.26'
+$buildScriptRevision = '0.5.26-wall-console'
 $commit = 'e9bd27f24543848160e1a718e527a834a78068b3'
 $patchPath = Join-Path $root 'CaptainApp.patch'
 $menuPath = Join-Path $root 'captainnav.json'
@@ -56,6 +56,26 @@ try {
     Run 'git' @('submodule', 'update', '--init', '--recursive')
     Run 'git' @('apply', '--check', $applyPatchPath)
     Run 'git' @('apply', $applyPatchPath)
+    # A development checkpoint may contain the finished model before the exact
+    # vanilla wall snap record has been collected. Never package that state.
+    $monitorManifestPath = Join-Path $src 'defaults/addons/Monitors/CAPTAIN_ADDON.json'
+    $monitorManifest = [System.IO.File]::ReadAllText($monitorManifestPath) | ConvertFrom-Json
+    if ($monitorManifest.wall_attachment_status -ne 'configured') {
+        throw 'Wall console attachment is not configured. This is a development checkpoint, not a release. Use the completed source update.'
+    }
+    # These are generated internal material objects. Their final word carries
+    # a native resource-kind tag and must not be randomized as an opaque GUID.
+    $monitorMaterialPath = Join-Path $src 'defaults/addons/Monitors/Materials/CaptainControls/CaptainMonitorScreen.mat'
+    $monitorMaterial = [System.IO.File]::ReadAllText($monitorMaterialPath) | ConvertFrom-Json
+    $monitorIds = @($monitorMaterial.Objects | Where-Object { $_.ID } | ForEach-Object { $_.ID })
+    if (($monitorIds.Count -ne 5) -or (@($monitorIds | Select-Object -Unique).Count -ne 5)) {
+        throw 'Monitor material must contain five distinct internal object IDs.'
+    }
+    foreach ($monitorId in $monitorIds) {
+        if ($monitorId -notmatch '^res:[0-9A-F]{8}:[0-9A-F]{8}:A[0-7][0-9A-F]{6}$') {
+            throw "Monitor material has an invalid generated-resource tag: $monitorId"
+        }
+    }
     Push-Location 'plugin'
     try {
         Run 'xmake' @('config', '-y', '--mode=releasedbg', '--toolchain=msvc')
@@ -97,7 +117,6 @@ try {
     New-Item -ItemType Directory -Force $extras | Out-Null
     foreach ($addon in @('Followers', 'RealFuel', 'Monitors', 'ThirdPersonTablet')) {
         $addonSource = Join-Path $src ('defaults/addons/' + $addon)
-        $addonArchive = Join-Path $extras ('CaptainControls_' + $addon + '_v' + $captainVersion + '.zip')
         $addonManifestPath = Join-Path $addonSource 'CAPTAIN_ADDON.json'
         if (-not (Test-Path -LiteralPath $addonManifestPath -PathType Leaf)) {
             throw "Missing optional $addon manifest in the applied patch."
@@ -106,8 +125,13 @@ try {
         if ($addonManifest.captain_version -ne $captainVersion) {
             throw "Optional $addon requires a different Captain Controls version."
         }
+        $addonVersion = if ($addonManifest.addon_version) { [string]$addonManifest.addon_version } else { $captainVersion }
+        if ($addonVersion -notmatch '^\d+\.\d+\.\d+(\.\d+)?$') {
+            throw "Invalid optional $addon version: $addonVersion"
+        }
+        $addonArchive = Join-Path $extras ('CaptainControls_' + $addon + '_v' + $addonVersion + '.zip')
         $requiredFiles = if ($addon -eq 'Monitors') {
-            @('CaptainMonitorPrototype.esm', 'Meshes/CaptainControls/CaptainMonitorPrototype.nif', 'Materials/CaptainControls/CaptainMonitorScreen.mat', 'Textures/CaptainControls/CaptainMonitorScreen.dds')
+            @('CaptainMonitorPrototype.esm', 'Meshes/CaptainControls/CaptainMonitorPrototype.nif', 'Meshes/CaptainControls/CaptainWallConsole.nif', 'Materials/CaptainControls/CaptainMonitorScreen.mat', 'Textures/CaptainControls/CaptainMonitorScreen.dds')
         } elseif ($addon -eq 'ThirdPersonTablet') {
             @('meshes/animtextdata/tables/graphs/Player_Melee.agx', 'meshes/animtextdata/tables/graphs/Player_Gun.agx')
         } elseif ($addon -eq 'Followers') {
