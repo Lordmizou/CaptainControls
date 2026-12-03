@@ -9,7 +9,7 @@
       "title": "Captain Command",
       "blocks": [
         {
-          "note": "LOCAL SHIP NETWORK // CAPTAIN CONTROLS 0.5.19"
+          "note": "LOCAL SHIP NETWORK // CAPTAIN CONTROLS 0.5.20"
         },
         {
           "kv": [
@@ -21,49 +21,7 @@
           "hr": true
         },
         {
-          "link": "Quests",
-          "to": "@cc:quests",
-          "sub": "Objectives and tracking"
-        },
-        {
-          "link": "Take off",
-          "to": "takeoff",
-          "sub": "Launch the home ship"
-        },
-        {
-          "link": "Undock",
-          "to": "undock",
-          "sub": "Release docking"
-        },
-        {
-          "link": "Patrol",
-          "to": "patrol",
-          "sub": "Fly a wide circle"
-        },
-        {
-          "link": "Grav jump",
-          "to": "ftl",
-          "sub": "Recently visited and recovered systems"
-        },
-        {
-          "link": "Cruise",
-          "to": "cruise",
-          "sub": "Current-system travel"
-        },
-        {
-          "link": "System map",
-          "to": "@cc:system-map",
-          "sub": "Planets and contacts"
-        },
-        {
-          "link": "Radar",
-          "to": "@cc:orbit-list",
-          "sub": "Live ships and stations"
-        },
-        {
-          "link": "Engineering",
-          "to": "@cc:power-read",
-          "sub": "Power and throttle"
+          "include": "@cc:home-actions"
         },
         {
           "note": "Hold Backspace to return to Captain Command."

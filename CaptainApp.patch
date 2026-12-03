@@ -1,6 +1,240 @@
+diff --git a/plugin/src/camera.cpp b/plugin/src/camera.cpp
+index 17941fc..f1d4bf2 100644
+--- a/plugin/src/camera.cpp
++++ b/plugin/src/camera.cpp
+@@ -8,6 +8,7 @@
+ // This file does not use CommonLibSF so that <windows.h>, <d3d12.h> and <dxgi1_4.h> can be included normally.
+ 
+ #include "camera.h"
++#include "captain_hud.h"
+ #include "lang.h"
+ #include "gallery.h"
+ #include "screen.h"
+@@ -67,11 +68,38 @@ namespace
+ 	// IDXGISwapChain vtable slots (dxgi.h / dxgi1_2.h declaration order)
+ 	constexpr int kSlotPresent = 8;
+ 	constexpr int kSlotPresent1 = 22;
++	constexpr int kSlotResizeBuffers = 13;
++	constexpr int kSlotSetColorSpace1 = 38;
++	constexpr int kSlotResizeBuffers1 = 39;
++	constexpr int kSlotCreateSwapChain = 10;
++	constexpr int kSlotCreateSwapChainForHwnd = 15;
++	constexpr int kSlotCreateSwapChainForCoreWindow = 16;
++	constexpr int kSlotCreateSwapChainForComposition = 24;
++	constexpr GUID kHudPresentKey{ 0x543a8c21, 0x3c5a, 0x46d1, { 0xb6, 0xc0, 0x76, 0x8d, 0x35, 0x1f, 0x20, 0x03 } };
+ 
+ 	using Present_t = HRESULT(STDMETHODCALLTYPE*)(IDXGISwapChain*, UINT, UINT);
+ 	using Present1_t = HRESULT(STDMETHODCALLTYPE*)(IDXGISwapChain1*, UINT, UINT, const DXGI_PRESENT_PARAMETERS*);
+ 	Present_t  g_present = nullptr;
+ 	Present1_t g_present1 = nullptr;
++	using CreateSwapChain_t = HRESULT(STDMETHODCALLTYPE*)(IDXGIFactory*, IUnknown*, DXGI_SWAP_CHAIN_DESC*, IDXGISwapChain**);
++	using CreateHwnd_t = HRESULT(STDMETHODCALLTYPE*)(IDXGIFactory2*, IUnknown*, HWND, const DXGI_SWAP_CHAIN_DESC1*, const DXGI_SWAP_CHAIN_FULLSCREEN_DESC*, IDXGIOutput*, IDXGISwapChain1**);
++	using CreateCoreWindow_t = HRESULT(STDMETHODCALLTYPE*)(IDXGIFactory2*, IUnknown*, IUnknown*, const DXGI_SWAP_CHAIN_DESC1*, IDXGIOutput*, IDXGISwapChain1**);
++	using CreateComposition_t = HRESULT(STDMETHODCALLTYPE*)(IDXGIFactory2*, IUnknown*, const DXGI_SWAP_CHAIN_DESC1*, IDXGIOutput*, IDXGISwapChain1**);
++	using ResizeBuffers_t = HRESULT(STDMETHODCALLTYPE*)(IDXGISwapChain*, UINT, UINT, UINT, DXGI_FORMAT, UINT);
++	using ResizeBuffers1_t = HRESULT(STDMETHODCALLTYPE*)(IDXGISwapChain3*, UINT, UINT, UINT, DXGI_FORMAT, UINT, const UINT*, IUnknown* const*);
++	using SetColorSpace1_t = HRESULT(STDMETHODCALLTYPE*)(IDXGISwapChain3*, DXGI_COLOR_SPACE_TYPE);
++	CreateSwapChain_t g_createSwapChain = nullptr;
++	CreateHwnd_t g_createHwnd = nullptr;
++	CreateCoreWindow_t g_createCoreWindow = nullptr;
++	CreateComposition_t g_createComposition = nullptr;
++	ResizeBuffers_t g_resizeBuffers = nullptr;
++	ResizeBuffers1_t g_resizeBuffers1 = nullptr;
++	SetColorSpace1_t g_setColorSpace1 = nullptr;
++	thread_local bool g_insidePresent = false;
++	struct PresentScope {
++		PresentScope() { g_insidePresent = true; }
++		~PresentScope() { g_insidePresent = false; }
++	};
+ 
+ 	std::atomic_bool g_open{ false };
+ 	std::atomic_bool g_photoRequested{ false };
+@@ -455,8 +483,11 @@ namespace
+ 		if (hr = bb->GetDevice(IID_PPV_ARGS(&dev)); FAILED(hr)) {
+ 			return fail("back buffer GetDevice", hr);
+ 		}
+-		// the swap chain's own queue; if DXGI does not hand it out, the game's busiest direct queue
+-		if (FAILED(a_sc->GetDevice(IID_PPV_ARGS(&queue)))) {
++		// Prefer the actual creation queue, so capture and the third-person HUD
++		// compositor are ordered on the same queue. Only the existing handheld
++		// capture may retain its legacy lookup/traffic fallback.
++		queue = CaptainHud::AcquireQueue(a_sc);
++		if (!queue && !CaptainHud::Active() && FAILED(a_sc->GetDevice(IID_PPV_ARGS(&queue)))) {
+ 			queue = Screen::MainQueue();
+ 			static bool once = false;
+ 			if (!once) {
+@@ -468,18 +499,22 @@ namespace
+ 			return fail("command queue lookup", E_NOINTERFACE);
+ 		}
+ 		ID3D12Device* qdev = nullptr;
+-		if (SUCCEEDED(queue->GetDevice(IID_PPV_ARGS(&qdev)))) {
++		if (const auto queueHr = queue->GetDevice(IID_PPV_ARGS(&qdev)); SUCCEEDED(queueHr)) {
+ 			const bool same = qdev == dev;
+ 			qdev->Release();
+ 			if (!same) {
+ 				return fail("queue / back buffer device match", E_FAIL);
+ 			}
++		} else if (CaptainHud::Active()) {
++			return fail("HUD capture queue device lookup", queueHr);
+ 		}
+ 		if (!InitCapture(dev)) {
+ 			return fail("capture setup", E_FAIL);
+ 		}
+ 
+-		vt = Screen::ViewTarget();
++		// The HUD camera captures the presented third-person view. The optional
++		// handheld second-view target has its own existing rendering lifecycle.
++		vt = CaptainHud::Active() ? nullptr : Screen::ViewTarget();
+ 		if (vt) {
+ 			ID3D12Device* vdev = nullptr;
+ 			if (SUCCEEDED(vt->GetDevice(IID_PPV_ARGS(&vdev)))) {
+@@ -602,25 +637,106 @@ namespace
+ 		release();
+ 	}
+ 
++	bool HudWasPresented(IDXGISwapChain* chain)
++	{
++		std::uint32_t shown = 0;
++		UINT bytes = sizeof(shown);
++		return SUCCEEDED(chain->GetPrivateData(kHudPresentKey, &bytes, &shown)) && bytes == sizeof(shown) && shown != 0;
++	}
++	void RememberHudPresentation(IDXGISwapChain* chain, bool drawn, HRESULT result)
++	{
++		// Keep the pending erase if Present was occluded or failed. The first
++		// successful hidden frame must also bypass dirty/scroll rectangles.
++		if (result == S_OK && (drawn || HudWasPresented(chain))) {
++			const std::uint32_t shown = drawn ? 1u : 0u;
++			chain->SetPrivateData(kHudPresentKey, sizeof(shown), &shown);
++		}
++	}
+ 	HRESULT STDMETHODCALLTYPE Present_Hook(IDXGISwapChain* a_this, UINT a_sync, UINT a_flags)
+ 	{
++		if (g_insidePresent) return g_present(a_this, a_sync, a_flags);
++		PresentScope scope;
++		bool hudDrawn = false;
+ 		if (!(a_flags & DXGI_PRESENT_TEST)) {
++			// Capture the original game view before compositing the HUD, so the
++			// camera viewfinder does not recursively capture the phone itself.
+ 			OnPresent(a_this);
++			hudDrawn = CaptainHud::OnPresent(a_this);
+ 		}
+-		return g_present(a_this, a_sync, a_flags);
++		const auto result = g_present(a_this, a_sync, a_flags);
++		if (!(a_flags & DXGI_PRESENT_TEST)) RememberHudPresentation(a_this, hudDrawn, result);
++		return result;
+ 	}
+ 
+ 	HRESULT STDMETHODCALLTYPE Present1_Hook(IDXGISwapChain1* a_this, UINT a_sync, UINT a_flags, const DXGI_PRESENT_PARAMETERS* a_params)
+ 	{
++		if (g_insidePresent) return g_present1(a_this, a_sync, a_flags, a_params);
++		PresentScope scope;
++		bool hudDrawn = false;
+ 		if (!(a_flags & DXGI_PRESENT_TEST)) {
+ 			OnPresent(a_this);
+-		}
+-		return g_present1(a_this, a_sync, a_flags, a_params);
++			hudDrawn = CaptainHud::OnPresent(a_this);
++		}
++		// The overlay modifies pixels outside a caller's dirty rectangles.
++		// A full update also avoids scroll-rectangle reuse of stale HUD pixels.
++		const DXGI_PRESENT_PARAMETERS fullUpdate{};
++		const bool full = !(a_flags & DXGI_PRESENT_TEST) && (hudDrawn || HudWasPresented(a_this));
++		const auto result = g_present1(a_this, a_sync, a_flags, full ? &fullUpdate : a_params);
++		if (!(a_flags & DXGI_PRESENT_TEST)) RememberHudPresentation(a_this, hudDrawn, result);
++		return result;
++	}
++
++	HRESULT STDMETHODCALLTYPE CreateSwapChain_Hook(IDXGIFactory* self, IUnknown* queue, DXGI_SWAP_CHAIN_DESC* desc, IDXGISwapChain** result)
++	{
++		const auto hr = g_createSwapChain(self, queue, desc, result);
++		if (SUCCEEDED(hr) && result && *result) CaptainHud::BindQueue(*result, queue);
++		return hr;
++	}
++	HRESULT STDMETHODCALLTYPE CreateHwnd_Hook(IDXGIFactory2* self, IUnknown* queue, HWND hwnd, const DXGI_SWAP_CHAIN_DESC1* desc,
++		const DXGI_SWAP_CHAIN_FULLSCREEN_DESC* fullscreen, IDXGIOutput* output, IDXGISwapChain1** result)
++	{
++		const auto hr = g_createHwnd(self, queue, hwnd, desc, fullscreen, output, result);
++		if (SUCCEEDED(hr) && result && *result) CaptainHud::BindQueue(*result, queue);
++		return hr;
++	}
++	HRESULT STDMETHODCALLTYPE CreateCoreWindow_Hook(IDXGIFactory2* self, IUnknown* queue, IUnknown* window,
++		const DXGI_SWAP_CHAIN_DESC1* desc, IDXGIOutput* output, IDXGISwapChain1** result)
++	{
++		const auto hr = g_createCoreWindow(self, queue, window, desc, output, result);
++		if (SUCCEEDED(hr) && result && *result) CaptainHud::BindQueue(*result, queue);
++		return hr;
++	}
++	HRESULT STDMETHODCALLTYPE CreateComposition_Hook(IDXGIFactory2* self, IUnknown* queue,
++		const DXGI_SWAP_CHAIN_DESC1* desc, IDXGIOutput* output, IDXGISwapChain1** result)
++	{
++		const auto hr = g_createComposition(self, queue, desc, output, result);
++		if (SUCCEEDED(hr) && result && *result) CaptainHud::BindQueue(*result, queue);
++		return hr;
++	}
++	HRESULT STDMETHODCALLTYPE ResizeBuffers_Hook(IDXGISwapChain* self, UINT count, UINT width, UINT height, DXGI_FORMAT format, UINT flags)
++	{
++		if (!CaptainHud::BeforeResize(self)) return DXGI_ERROR_WAS_STILL_DRAWING;
++		return g_resizeBuffers(self, count, width, height, format, flags);
++	}
++	HRESULT STDMETHODCALLTYPE ResizeBuffers1_Hook(IDXGISwapChain3* self, UINT count, UINT width, UINT height,
++		DXGI_FORMAT format, UINT flags, const UINT* nodes, IUnknown* const* queues)
++	{
++		if (!CaptainHud::BeforeResize(self)) return DXGI_ERROR_WAS_STILL_DRAWING;
++		const auto hr = g_resizeBuffers1(self, count, width, height, format, flags, nodes, queues);
++		if (SUCCEEDED(hr)) CaptainHud::RefreshQueue(self, count, queues);
++		return hr;
++	}
++	HRESULT STDMETHODCALLTYPE SetColorSpace1_Hook(IDXGISwapChain3* self, DXGI_COLOR_SPACE_TYPE space)
++	{
++		const auto hr = g_setColorSpace1(self, space);
++		if (SUCCEEDED(hr)) CaptainHud::SetColorSpace(self, std::uint32_t(space));
++		return hr;
+ 	}
+ 
+ 	template <class T>
+ 	void Patch(void** a_vtbl, int a_slot, T a_hook, T& a_orig, const char* a_name)
+ 	{
++		if (a_vtbl[a_slot] == reinterpret_cast<void*>(a_hook)) return;
+ 		DWORD old = 0;
+ 		if (!VirtualProtect(&a_vtbl[a_slot], sizeof(void*), PAGE_EXECUTE_READWRITE, &old)) {
+ 			Log("camera: hook %s: VirtualProtect failed", a_name);
+@@ -652,6 +768,7 @@ namespace Camera
+ 		ID3D12CommandQueue* queue = nullptr;
+ 		IDXGIFactory2*      factory = nullptr;
+ 		IDXGISwapChain1*    sc = nullptr;
++		IDXGISwapChain3*    sc3 = nullptr;
+ 		bool                ok = false;
+ 		D3D12_COMMAND_QUEUE_DESC qd{};
+ 		qd.Type = D3D12_COMMAND_LIST_TYPE_DIRECT;
+@@ -671,9 +788,25 @@ namespace Camera
+ 			Patch(vt, kSlotPresent, &Present_Hook, g_present, "IDXGISwapChain::Present");
+ 			Patch(vt, kSlotPresent1, &Present1_Hook, g_present1, "IDXGISwapChain1::Present1");
+ 			ok = g_present && g_present1;
++			if (SUCCEEDED(sc->QueryInterface(IID_PPV_ARGS(&sc3)))) {
++				auto** v3 = *reinterpret_cast<void***>(sc3);
++				Patch(vt, kSlotResizeBuffers, &ResizeBuffers_Hook, g_resizeBuffers, "IDXGISwapChain::ResizeBuffers");
++				Patch(v3, kSlotResizeBuffers1, &ResizeBuffers1_Hook, g_resizeBuffers1, "IDXGISwapChain3::ResizeBuffers1");
++				Patch(v3, kSlotSetColorSpace1, &SetColorSpace1_Hook, g_setColorSpace1, "IDXGISwapChain3::SetColorSpace1");
++				// The actual queue is the pDevice argument at creation for DX12.
++				// Record it on that swapchain; never infer it from queue traffic.
++				auto** fv = *reinterpret_cast<void***>(factory);
++				Patch(fv, kSlotCreateSwapChain, &CreateSwapChain_Hook, g_createSwapChain, "IDXGIFactory::CreateSwapChain");
++				Patch(fv, kSlotCreateSwapChainForHwnd, &CreateHwnd_Hook, g_createHwnd, "IDXGIFactory2::CreateSwapChainForHwnd");
++				Patch(fv, kSlotCreateSwapChainForCoreWindow, &CreateCoreWindow_Hook, g_createCoreWindow, "IDXGIFactory2::CreateSwapChainForCoreWindow");
++				Patch(fv, kSlotCreateSwapChainForComposition, &CreateComposition_Hook, g_createComposition, "IDXGIFactory2::CreateSwapChainForComposition");
++			}
+ 		} else {
+ 			Log("camera: dummy swap chain failed; camera viewfinder disabled");
+ 		}
++		CaptainHud::Configure(a_log, ok && g_resizeBuffers && g_resizeBuffers1 && g_setColorSpace1 &&
++			g_createSwapChain && g_createHwnd && g_createCoreWindow && g_createComposition);
++		if (sc3) sc3->Release();
+ 		if (sc) sc->Release();
+ 		if (factory) factory->Release();
+ 		if (queue) queue->Release();
 diff --git a/plugin/src/captain_contact_cruise.cpp b/plugin/src/captain_contact_cruise.cpp
 new file mode 100644
-index 0000000..2ff1f1d
+index 0000000..2df97e1
 --- /dev/null
 +++ b/plugin/src/captain_contact_cruise.cpp
 @@ -0,0 +1,562 @@
@@ -292,7 +526,7 @@ index 0000000..2ff1f1d
 +            if (!Current(target,guard)) return "Save or system changed; contact Cruise cancelled.";
 +            ReadAt(out.cell.value,0x28,out.cellId);
 +            if (ambiguousStation || ambiguousMarker || !out.station.value || !out.marker.value) {
-+                REX::INFO("captain 0.5.19: station Cruise unresolved map={:08X} cell={:08X} refs={} station={} marker={} ambiguous-station={} ambiguous-marker={}",
++                REX::INFO("captain 0.5.20: station Cruise unresolved map={:08X} cell={:08X} refs={} station={} marker={} ambiguous-station={} ambiguous-marker={}",
 +                    target.id,out.cellId,collector.visited,out.station.value!=nullptr,out.marker.value!=nullptr,ambiguousStation,ambiguousMarker);
 +                if (ambiguousStation || ambiguousMarker)
 +                    return "This contact has more than one station or approach marker. Select the destination in the system map.";
@@ -356,7 +590,7 @@ index 0000000..2ff1f1d
 +        order.deadlineMs=now+TimeoutMs;
 +        order.initialRangeMetres=Range(heldHome,resolved.station.value,target.context);
 +        if (!Current(target)) { order={}; return "Save or system changed; contact Cruise cancelled."; }
-+        REX::INFO("captain 0.5.19: station Cruise resolved map={:08X} cell={:08X} station={:08X} marker={:08X} normalized={:08X} initial-range-m={}",
++        REX::INFO("captain 0.5.20: station Cruise resolved map={:08X} cell={:08X} station={:08X} marker={:08X} normalized={:08X} initial-range-m={}",
 +            target.id,order.cell,order.station,order.courseReference,order.course,order.initialRangeMetres);
 +        return {};
 +    }
@@ -381,7 +615,7 @@ index 0000000..2ff1f1d
 +            std::uint32_t observed=0;
 +            if (!ReadAt(reinterpret_cast<void*>(REL::ID(883585).address()),0,observed) || observed!=order.station)
 +                return Fail(order,"The game did not retain the selected station target.");
-+            REX::INFO("captain 0.5.19: station Cruise HUD target assigned station={:08X}",order.station);
++            REX::INFO("captain 0.5.20: station Cruise HUD target assigned station={:08X}",order.station);
 +        }
 +        if (!Current(order.target,guard)) return Fail(order,"Save or system changed; contact Cruise cancelled.");
 +        const auto active=reinterpret_cast<bool (*)()>(REL::ID(1016812).address())();
@@ -406,7 +640,7 @@ index 0000000..2ff1f1d
 +                    std::uint32_t cleared=0;
 +                    if (!Course(cleared) || cleared)
 +                        return Fail(order,"The previous Cruise course could not be cleared; activation cancelled.");
-+                    REX::INFO("captain 0.5.19: inactive station Cruise inherited course cleared previous={:08X}",inherited);
++                    REX::INFO("captain 0.5.20: inactive station Cruise inherited course cleared previous={:08X}",inherited);
 +                }
 +                if (!Current(order.target,guard)) return Fail(order,"Save or system changed; contact Cruise cancelled.");
 +                if (reinterpret_cast<bool (*)()>(REL::ID(1016812).address())())
@@ -417,7 +651,7 @@ index 0000000..2ff1f1d
 +                // just checked free-roam flight/idle/load state. No speed edit.
 +                reinterpret_cast<void (*)(bool)>(REL::ID(1016257).address())(!eligible);
 +                if (!Current(order.target,guard)) return Fail(order,"Save or system changed during Cruise activation.");
-+                REX::INFO("captain 0.5.19: station Cruise start ship={:08X} station={:08X} marker={:08X} course={:08X} fallback={}",
++                REX::INFO("captain 0.5.20: station Cruise start ship={:08X} station={:08X} marker={:08X} course={:08X} fallback={}",
 +                    order.ship,order.station,order.courseReference,order.course,!eligible);
 +            }
 +            return {State::Waiting,"Waiting for Cruise activation."};
@@ -427,7 +661,7 @@ index 0000000..2ff1f1d
 +        if (!Current(order.target,guard)) return Fail(order,"Save or system changed; contact Cruise cancelled.");
 +        if (order.courseSent) {
 +            if (current!=order.course) return Fail(order,"The game did not retain the requested station course.");
-+            REX::INFO("captain 0.5.19: station Cruise course acknowledged ship={:08X} station={:08X} marker={:08X} course={:08X}; travel not yet verified",
++            REX::INFO("captain 0.5.20: station Cruise course acknowledged ship={:08X} station={:08X} marker={:08X} course={:08X}; travel not yet verified",
 +                order.ship,order.station,order.courseReference,order.course);
 +            return {State::Confirmed,"Station Cruise course set. Checking the approach."};
 +        }
@@ -445,7 +679,7 @@ index 0000000..2ff1f1d
 +        if (!Current(order.target,guard)) return Fail(order,"Save or system changed; contact Cruise cancelled.");
 +        reinterpret_cast<SetFn>(REL::ID(1016246).address())(order.courseReference);
 +        if (!Current(order.target,guard)) return Fail(order,"Save or system changed during the Cruise course request.");
-+        REX::INFO("captain 0.5.19: station Cruise course requested ship={:08X} station={:08X} marker={:08X} expected-normalized={:08X}",
++        REX::INFO("captain 0.5.20: station Cruise course requested ship={:08X} station={:08X} marker={:08X} expected-normalized={:08X}",
 +            order.ship,order.station,order.courseReference,order.course);
 +        return {State::Waiting,"Waiting for the station course to lock."};
 +    }
@@ -468,7 +702,7 @@ index 0000000..2ff1f1d
 +    {
 +        if (!watch.order.ship) return {};
 +        auto finish=[&](std::string detail) {
-+            REX::INFO("captain 0.5.19: station Cruise outcome ship={:08X} station={:08X} marker={:08X} course={:08X} initial-range-m={} last-range-m={} best-range-m={} approach={}: {}",
++            REX::INFO("captain 0.5.20: station Cruise outcome ship={:08X} station={:08X} marker={:08X} course={:08X} initial-range-m={} last-range-m={} best-range-m={} approach={}: {}",
 +                watch.order.ship,watch.order.station,watch.order.courseReference,watch.order.course,
 +                watch.initialRangeMetres,watch.lastRangeMetres,watch.bestRangeMetres,watch.approachObserved,detail);
 +            watch={};
@@ -551,7 +785,7 @@ index 0000000..2ff1f1d
 +        if (!current) return finish("The station course was cleared. Cruise is still active."+rangeText);
 +        if (watch.approachObserved) {
 +            if (!wasApproaching)
-+                REX::INFO("captain 0.5.19: station Cruise approach observed station={:08X} initial-range-m={} current-range-m={}",
++                REX::INFO("captain 0.5.20: station Cruise approach observed station={:08X} initial-range-m={} current-range-m={}",
 +                    order.station,watch.initialRangeMetres,range);
 +            return {false,!wasApproaching,"Station approach observed; Cruise remains active."+rangeText};
 +        }
@@ -559,7 +793,7 @@ index 0000000..2ff1f1d
 +            const auto changed=!watch.delayReported;
 +            watch.delayReported=true;
 +            if (changed)
-+                REX::INFO("captain 0.5.19: station Cruise active without verified approach station={:08X} initial-range-m={} current-range-m={}",
++                REX::INFO("captain 0.5.20: station Cruise active without verified approach station={:08X} initial-range-m={} current-range-m={}",
 +                    order.station,watch.initialRangeMetres,range);
 +            return {false,changed,"Cruise is active; a station approach has not yet been verified."+rangeText};
 +        }
@@ -827,7 +1061,7 @@ index 0000000..546930d
 +}
 diff --git a/plugin/src/captain_contacts.cpp b/plugin/src/captain_contacts.cpp
 new file mode 100644
-index 0000000..3763820
+index 0000000..6a6e881
 --- /dev/null
 +++ b/plugin/src/captain_contacts.cpp
 @@ -0,0 +1,810 @@
@@ -1101,7 +1335,7 @@ index 0000000..3763820
 +        {
 +            if (!ready.exchange(false,std::memory_order_acq_rel)) return;
 +            Invalidate(true);
-+            REX::ERROR("captain 0.5.19: starmap contact observer stopped after UI exception");
++            REX::ERROR("captain 0.5.20: starmap contact observer stopped after UI exception");
 +        }
 +        class MapHandler final : public RE::Scaleform::GFx::FunctionHandler
 +        {
@@ -1168,7 +1402,7 @@ index 0000000..3763820
 +                        std::chrono::duration_cast<std::chrono::milliseconds>(now.time_since_epoch()).count())) return;
 +                    changed=cache.Get().revision!=previousRevision;
 +                }
-+                if (changed) REX::INFO("captain 0.5.19: contacts snapshot system={:08X} rows={} contacts={} truncated={}",
++                if (changed) REX::INFO("captain 0.5.20: contacts snapshot system={:08X} rows={} contacts={} truncated={}",
 +                    capture.map.system,collector.visited,contactCount,collector.truncated);
 +                const auto sequence=observationSerial.fetch_add(1,std::memory_order_acq_rel)+1;
 +                if (collector.travelRequest && Current(token)) {
@@ -1385,7 +1619,7 @@ index 0000000..3763820
 +                if (ReadMapIdentity()!=map) { FinishTravel(TravelOutcome::MapChanged,version); return; }
 +                using PlotFn=void (*)(void*,std::uint32_t);
 +                reinterpret_cast<PlotFn>(REL::ID(94692).address())(menu.get(),plan.Target().id);
-+                REX::INFO("captain 0.5.19: contact stock route requested system={:08X} id={:08X} type={}",
++                REX::INFO("captain 0.5.20: contact stock route requested system={:08X} id={:08X} type={}",
 +                    plan.Target().system,plan.Target().id,plan.Target().bodyType);
 +                return;
 +            }
@@ -1465,7 +1699,7 @@ index 0000000..3763820
 +        const auto* menus=SFSE::GetMenuInterface();
 +        auto* ui=RE::UI::GetSingleton();
 +        if (!Runtime() || !menus || !ui) {
-+            REX::WARN("captain 0.5.19: vanilla starmap contacts unavailable on this runtime");
++            REX::WARN("captain 0.5.20: vanilla starmap contacts unavailable on this runtime");
 +            return;
 +        }
 +        constexpr std::array<std::size_t,2> offsets{0x228,0x2A1};
@@ -1476,7 +1710,7 @@ index 0000000..3763820
 +            std::uint8_t opcode=0; std::int32_t displacement=0;
 +            if (!ReadAt(reinterpret_cast<const void*>(base),offsets[i],opcode) || opcode!=0xE8 ||
 +                !ReadAt(reinterpret_cast<const void*>(base),offsets[i]+1,displacement)) {
-+                REX::WARN("captain 0.5.19: UI advance hook differs; contacts disabled");
++                REX::WARN("captain 0.5.20: UI advance hook differs; contacts disabled");
 +                return;
 +            }
 +            originals[i]=reinterpret_cast<AdvanceFn>(base+offsets[i]+5+displacement);
@@ -1505,7 +1739,7 @@ index 0000000..3763820
 +            }
 +        }
 +        ready.store(true,std::memory_order_release);
-+        REX::INFO("captain 0.5.19: visible vanilla starmap contact observer ready");
++        REX::INFO("captain 0.5.20: visible vanilla starmap contact observer ready");
 +    }
 +    bool Available() { return ready.load(std::memory_order_acquire); }
 +    bool RefreshPaused() { return refreshPaused.load(std::memory_order_acquire); }
@@ -2292,9 +2526,623 @@ index 0000000..ca583b9
 +        return invoke(binding.predicate, ship) ? State::Active : State::Idle;
 +    }
 +}
+diff --git a/plugin/src/captain_hud.cpp b/plugin/src/captain_hud.cpp
+new file mode 100644
+index 0000000..6b67bc8
+--- /dev/null
++++ b/plugin/src/captain_hud.cpp
+@@ -0,0 +1,486 @@
++// Third-person phone presentation. The game task owns the phone page/input
++// state; this file only composites that same CPU-rendered page at Present.
++// It deliberately has no CommonLib or game-object dependencies.
++#include "captain_hud.h"
++#include "captain_hud_shader.h"
++#include "ui.h"
++
++#define WIN32_LEAN_AND_MEAN
++#define NOMINMAX
++#include <windows.h>
++#include <d3d12.h>
++#include <d3dcompiler.h>
++#include <dxgi1_4.h>
++#include <wrl/client.h>
++
++#include <array>
++#include <atomic>
++#include <chrono>
++#include <climits>
++#include <cmath>
++#include <cstdio>
++#include <cstring>
++#include <cwchar>
++#include <memory>
++#include <mutex>
++#include <vector>
++
++#pragma comment(lib, "d3d12.lib")
++#pragma comment(lib, "dxgi.lib")
++#pragma comment(lib, "d3dcompiler.lib")
++#pragma comment(lib, "user32.lib")
++
++namespace CaptainHud
++{
++    namespace
++    {
++        using Microsoft::WRL::ComPtr;
++        constexpr GUID QueueKey{0x543a8c21,0x3c5a,0x46d1,{0xb6,0xc0,0x76,0x8d,0x35,0x1f,0x20,0x01}};
++        constexpr GUID ColorKey{0x543a8c21,0x3c5a,0x46d1,{0xb6,0xc0,0x76,0x8d,0x35,0x1f,0x20,0x02}};
++        constexpr unsigned SlotCount = 3;
++        LogFn log{};
++        std::atomic<bool> installed{false}, active{false};
++        std::atomic<std::uint64_t> generation{1}, drawn{0};
++        // Only serializes activation with the final GPU submission/counter.
++        // UI rendering, resource creation and fence waits never hold this lock.
++        std::mutex activationMutex;
++        enum class Status { NotInstalled, Waiting, Ready, NoQueue, WrongDevice, Unsupported,
++                            Shader, Resources, Font, DeviceLost, Submission, ResizeBusy };
++        std::atomic<Status> status{Status::NotInstalled};
++
++        const char* Text(Status value)
++        {
++            switch(value) {
++            case Status::NotInstalled: return "The third-person display hooks are unavailable.";
++            case Status::Waiting: return "Waiting for the third-person display's first frame.";
++            case Status::Ready: return "Third-person display ready.";
++            case Status::NoQueue: return "The game's display queue could not be identified.";
++            case Status::WrongDevice: return "The display queue does not match the game display.";
++            case Status::Unsupported: return "This display format, color space or multi-GPU mode is unsupported.";
++            case Status::Shader: return "The third-person display shaders could not be compiled.";
++            case Status::Resources: return "The third-person display resources could not be created.";
++            case Status::Font: return "The phone font is not available yet.";
++            case Status::DeviceLost: return "The graphics device is unavailable.";
++            case Status::Submission: return "The third-person display submission failed.";
++            case Status::ResizeBusy: return "The display is still finishing its previous frame.";
++            }
++            return "The third-person display is unavailable.";
++        }
++        void Report(Status value, HRESULT error = S_OK)
++        {
++            if (status.exchange(value) != value && log) {
++                char message[320];
++                std::snprintf(message,sizeof(message),"captain 0.5.20: HUD %s (0x%08X)",Text(value),unsigned(error));
++                log(message);
++            }
++        }
++        std::uintptr_t Identity(IUnknown* object)
++        {
++            ComPtr<IUnknown> identity;
++            return object && SUCCEEDED(object->QueryInterface(IID_PPV_ARGS(&identity))) ?
++                reinterpret_cast<std::uintptr_t>(identity.Get()) : 0;
++        }
++        ComPtr<ID3D12CommandQueue> Queue(IDXGISwapChain* chain)
++        {
++            ComPtr<IUnknown> stored;
++            UINT bytes = sizeof(IUnknown*);
++            // GetPrivateData returns an AddRef'd interface for a value set with
++            // SetPrivateDataInterface. ComPtr balances that reference exactly.
++            if (FAILED(chain->GetPrivateData(QueueKey,&bytes,stored.GetAddressOf())) || bytes != sizeof(IUnknown*)) return {};
++            ComPtr<ID3D12CommandQueue> queue;
++            if (stored) stored.As(&queue);
++            return queue;
++        }
++        int ColorMode(IDXGISwapChain* chain, DXGI_FORMAT format)
++        {
++            UINT space{}, bytes = sizeof(space);
++            if (FAILED(chain->GetPrivateData(ColorKey,&bytes,&space)) || bytes != sizeof(space)) return -1;
++            if (space == DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709 &&
++                (format == DXGI_FORMAT_R8G8B8A8_UNORM || format == DXGI_FORMAT_B8G8R8A8_UNORM ||
++                 format == DXGI_FORMAT_R10G10B10A2_UNORM)) return 0;
++            if (space == DXGI_COLOR_SPACE_RGB_FULL_G10_NONE_P709 && format == DXGI_FORMAT_R16G16B16A16_FLOAT) return 1;
++            if (space == DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020 && format == DXGI_FORMAT_R10G10B10A2_UNORM) return 2;
++            return -1;
++        }
++
++        float WhiteNits(HWND window)
++        {
++            // Read the Windows reference white for the monitor containing the
++            // game window; only performed on renderer initialization.
++            MONITORINFOEXW monitor{};
++            monitor.cbSize = sizeof(monitor);
++            if (!window || !GetMonitorInfoW(MonitorFromWindow(window,MONITOR_DEFAULTTONEAREST),reinterpret_cast<MONITORINFO*>(&monitor))) return 160.0f;
++            UINT paths = 0, modes = 0;
++            if (GetDisplayConfigBufferSizes(QDC_ONLY_ACTIVE_PATHS,&paths,&modes) != ERROR_SUCCESS || paths > 64 || modes > 256) return 160.0f;
++            std::vector<DISPLAYCONFIG_PATH_INFO> path(paths);
++            std::vector<DISPLAYCONFIG_MODE_INFO> mode(modes);
++            if (QueryDisplayConfig(QDC_ONLY_ACTIVE_PATHS,&paths,path.data(),&modes,mode.data(),nullptr) != ERROR_SUCCESS) return 160.0f;
++            for (UINT i = 0; i < paths; ++i) {
++                DISPLAYCONFIG_SOURCE_DEVICE_NAME source{};
++                source.header = {DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME,sizeof(source),path[i].sourceInfo.adapterId,path[i].sourceInfo.id};
++                if (DisplayConfigGetDeviceInfo(&source.header) != ERROR_SUCCESS || std::wcscmp(source.viewGdiDeviceName,monitor.szDevice)) continue;
++                DISPLAYCONFIG_SDR_WHITE_LEVEL white{};
++                white.header = {DISPLAYCONFIG_DEVICE_INFO_GET_SDR_WHITE_LEVEL,sizeof(white),path[i].targetInfo.adapterId,path[i].targetInfo.id};
++                if (DisplayConfigGetDeviceInfo(&white.header) == ERROR_SUCCESS)
++                    return std::clamp(80.0f * float(white.SDRWhiteLevel) / 1000.0f,80.0f,400.0f);
++            }
++            return 160.0f;
++        }
++
++
++
++        struct Slot
++        {
++            ComPtr<ID3D12CommandAllocator> allocator;
++            ComPtr<ID3D12GraphicsCommandList> list;
++            ComPtr<ID3D12Resource> upload, texture;
++            std::uint8_t* mapped{};
++            std::uint64_t fence{}, version{};
++            bool sampled = false;
++            ~Slot() { if (mapped && upload) upload->Unmap(0,nullptr); }
++        };
++        struct Renderer
++        {
++            std::uintptr_t chain{};
++            ComPtr<ID3D12Device> device;
++            ComPtr<ID3D12CommandQueue> queue;
++            ComPtr<ID3D12Fence> fence;
++            ComPtr<ID3D12RootSignature> root;
++            ComPtr<ID3D12PipelineState> pipeline;
++            ComPtr<ID3D12DescriptorHeap> rtvs, srvs;
++            std::array<Slot,SlotCount> slots;
++            D3D12_PLACED_SUBRESOURCE_FOOTPRINT footprint{};
++            DXGI_FORMAT format{};
++            UINT rtvStride{}, srvStride{}, nextSlot{};
++            std::uint64_t nextFence = 1, lastFence{}, frameVersion{}, frameGeneration{};
++            bool uncertainSubmission = false;
++            float white = 160.0f;
++            std::vector<std::uint8_t> pixels;
++            std::chrono::steady_clock::time_point lastUpdate{};
++            HANDLE event{};
++            ~Renderer() { if (event) CloseHandle(event); }
++        };
++        std::mutex rendererMutex;
++        // Process lifetime unless all owned GPU work is confirmed complete.
++        // No swapchain or backbuffer reference is retained between Presents.
++        Renderer* renderer{};
++        std::chrono::steady_clock::time_point retryAfter{};
++
++        bool Completed(const Renderer& r)
++        {
++            if (FAILED(r.device->GetDeviceRemovedReason())) return true;
++            if (r.uncertainSubmission) return false;
++            return !r.lastFence || SlotReady(r.lastFence,r.fence->GetCompletedValue());
++        }
++        bool Compile(ComPtr<ID3DBlob>& vs, ComPtr<ID3DBlob>& ps)
++        {
++            ComPtr<ID3DBlob> error;
++            const UINT flags = D3DCOMPILE_ENABLE_STRICTNESS | D3DCOMPILE_OPTIMIZATION_LEVEL3;
++            HRESULT hr = D3DCompile(Shader,sizeof(Shader)-1,"CaptainHud",nullptr,nullptr,"VS","vs_5_0",flags,0,&vs,&error);
++            if (SUCCEEDED(hr)) hr = D3DCompile(Shader,sizeof(Shader)-1,"CaptainHud",nullptr,nullptr,"PS","ps_5_0",flags,0,&ps,&error);
++            if (FAILED(hr)) {
++                Report(Status::Shader,hr);
++                if (error && log) log(static_cast<const char*>(error->GetBufferPointer()));
++                return false;
++            }
++            return true;
++        }
++        bool Initialize(Renderer& r, ID3D12Device* device, ID3D12CommandQueue* queue, DXGI_FORMAT format, HWND window)
++        {
++            r.device = device; r.queue = queue; r.format = format;
++            r.white = WhiteNits(window);
++            r.pixels.resize(std::size_t(RenderWidth) * RenderHeight * 4);
++            ComPtr<ID3DBlob> vs, ps, rootBytes, errors;
++            if (!Compile(vs,ps)) return false;
++            D3D12_DESCRIPTOR_RANGE range{D3D12_DESCRIPTOR_RANGE_TYPE_SRV,1,0,0,0};
++            D3D12_ROOT_PARAMETER parameters[2]{};
++            parameters[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
++            parameters[0].DescriptorTable = {1,&range};
++            parameters[0].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
++            parameters[1].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
++            parameters[1].Constants = {0,0,2};
++            parameters[1].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
++            D3D12_STATIC_SAMPLER_DESC sampler{};
++            sampler.Filter = D3D12_FILTER_MIN_MAG_MIP_LINEAR;
++            sampler.AddressU = sampler.AddressV = sampler.AddressW = D3D12_TEXTURE_ADDRESS_MODE_CLAMP;
++            sampler.ComparisonFunc = D3D12_COMPARISON_FUNC_ALWAYS;
++            sampler.MaxAnisotropy = 1;
++            sampler.MaxLOD = D3D12_FLOAT32_MAX;
++            sampler.ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
++            D3D12_ROOT_SIGNATURE_DESC rootDescription{2,parameters,1,&sampler,D3D12_ROOT_SIGNATURE_FLAG_ALLOW_INPUT_ASSEMBLER_INPUT_LAYOUT};
++            HRESULT hr = D3D12SerializeRootSignature(&rootDescription,D3D_ROOT_SIGNATURE_VERSION_1,&rootBytes,&errors);
++            if (FAILED(hr) || FAILED(hr = device->CreateRootSignature(0,rootBytes->GetBufferPointer(),rootBytes->GetBufferSize(),IID_PPV_ARGS(&r.root)))) {
++                Report(Status::Resources,hr); return false;
++            }
++            D3D12_GRAPHICS_PIPELINE_STATE_DESC pso{};
++            pso.pRootSignature = r.root.Get();
++            pso.VS = {vs->GetBufferPointer(),vs->GetBufferSize()};
++            pso.PS = {ps->GetBufferPointer(),ps->GetBufferSize()};
++            pso.BlendState.RenderTarget[0].SrcBlend = pso.BlendState.RenderTarget[0].SrcBlendAlpha = D3D12_BLEND_ONE;
++            pso.BlendState.RenderTarget[0].DestBlend = pso.BlendState.RenderTarget[0].DestBlendAlpha = D3D12_BLEND_ZERO;
++            pso.BlendState.RenderTarget[0].BlendOp = pso.BlendState.RenderTarget[0].BlendOpAlpha = D3D12_BLEND_OP_ADD;
++            pso.BlendState.RenderTarget[0].LogicOp = D3D12_LOGIC_OP_NOOP;
++            pso.BlendState.RenderTarget[0].RenderTargetWriteMask = D3D12_COLOR_WRITE_ENABLE_ALL;
++            pso.SampleMask = UINT_MAX;
++            pso.RasterizerState.FillMode = D3D12_FILL_MODE_SOLID;
++            pso.RasterizerState.CullMode = D3D12_CULL_MODE_NONE;
++            pso.RasterizerState.DepthClipEnable = TRUE;
++            pso.DepthStencilState.DepthFunc = D3D12_COMPARISON_FUNC_ALWAYS;
++            pso.DepthStencilState.StencilReadMask = pso.DepthStencilState.StencilWriteMask = 0xFF;
++            pso.DepthStencilState.FrontFace = {D3D12_STENCIL_OP_KEEP,D3D12_STENCIL_OP_KEEP,D3D12_STENCIL_OP_KEEP,D3D12_COMPARISON_FUNC_ALWAYS};
++            pso.DepthStencilState.BackFace = pso.DepthStencilState.FrontFace;
++            pso.PrimitiveTopologyType = D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
++            pso.NumRenderTargets = 1;
++            pso.RTVFormats[0] = format;
++            pso.SampleDesc.Count = 1;
++            if (FAILED(hr = device->CreateGraphicsPipelineState(&pso,IID_PPV_ARGS(&r.pipeline))) ||
++                FAILED(hr = device->CreateFence(0,D3D12_FENCE_FLAG_NONE,IID_PPV_ARGS(&r.fence)))) {
++                Report(Status::Resources,hr); return false;
++            }
++            D3D12_DESCRIPTOR_HEAP_DESC heap{D3D12_DESCRIPTOR_HEAP_TYPE_RTV,SlotCount,D3D12_DESCRIPTOR_HEAP_FLAG_NONE,0};
++            if (FAILED(hr = device->CreateDescriptorHeap(&heap,IID_PPV_ARGS(&r.rtvs)))) { Report(Status::Resources,hr); return false; }
++            heap.Type = D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV; heap.Flags = D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE;
++            if (FAILED(hr = device->CreateDescriptorHeap(&heap,IID_PPV_ARGS(&r.srvs)))) { Report(Status::Resources,hr); return false; }
++            r.rtvStride = device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_RTV);
++            r.srvStride = device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
++            D3D12_RESOURCE_DESC texture{};
++            texture.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D; texture.Width = RenderWidth; texture.Height = RenderHeight;
++            texture.DepthOrArraySize = 1; texture.MipLevels = 1; texture.Format = DXGI_FORMAT_R8G8B8A8_UNORM; texture.SampleDesc.Count = 1;
++            UINT64 bytes = 0;
++            device->GetCopyableFootprints(&texture,0,1,0,&r.footprint,nullptr,nullptr,&bytes);
++            D3D12_RESOURCE_DESC buffer{};
++            buffer.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER; buffer.Width = bytes; buffer.Height = 1;
++            buffer.DepthOrArraySize = 1; buffer.MipLevels = 1; buffer.SampleDesc.Count = 1; buffer.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
++            D3D12_HEAP_PROPERTIES gpu{}; gpu.Type = D3D12_HEAP_TYPE_DEFAULT; gpu.CreationNodeMask = gpu.VisibleNodeMask = 1;
++            D3D12_HEAP_PROPERTIES upload = gpu; upload.Type = D3D12_HEAP_TYPE_UPLOAD;
++            for (unsigned i = 0; i < SlotCount; ++i) {
++                auto& slot = r.slots[i];
++                if (FAILED(hr = device->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT,IID_PPV_ARGS(&slot.allocator))) ||
++                    FAILED(hr = device->CreateCommandList(0,D3D12_COMMAND_LIST_TYPE_DIRECT,slot.allocator.Get(),r.pipeline.Get(),IID_PPV_ARGS(&slot.list))) ||
++                    FAILED(hr = slot.list->Close()) ||
++                    FAILED(hr = device->CreateCommittedResource(&gpu,D3D12_HEAP_FLAG_NONE,&texture,D3D12_RESOURCE_STATE_COPY_DEST,nullptr,IID_PPV_ARGS(&slot.texture))) ||
++                    FAILED(hr = device->CreateCommittedResource(&upload,D3D12_HEAP_FLAG_NONE,&buffer,D3D12_RESOURCE_STATE_GENERIC_READ,nullptr,IID_PPV_ARGS(&slot.upload)))) {
++                    Report(Status::Resources,hr); return false;
++                }
++                D3D12_RANGE noRead{0,0};
++                if (FAILED(hr = slot.upload->Map(0,&noRead,reinterpret_cast<void**>(&slot.mapped)))) { Report(Status::Resources,hr); return false; }
++                D3D12_SHADER_RESOURCE_VIEW_DESC view{};
++                view.Format = texture.Format; view.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
++                view.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING; view.Texture2D.MipLevels = 1;
++                auto descriptor = r.srvs->GetCPUDescriptorHandleForHeapStart(); descriptor.ptr += SIZE_T(i) * r.srvStride;
++                device->CreateShaderResourceView(slot.texture.Get(),&view,descriptor);
++            }
++            r.event = CreateEventW(nullptr,FALSE,FALSE,nullptr);
++            return true;
++        }
++        D3D12_RESOURCE_BARRIER Barrier(ID3D12Resource* resource, D3D12_RESOURCE_STATES before, D3D12_RESOURCE_STATES after)
++        {
++            D3D12_RESOURCE_BARRIER value{};
++            value.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
++            value.Transition = {resource,D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES,before,after};
++            return value;
++        }
++    }
++
++    void Configure(LogFn callback, bool hooksInstalled)
++    {
++        log = callback; installed.store(hooksInstalled);
++        Report(hooksInstalled ? Status::Waiting : Status::NotInstalled);
++    }
++    void SetActive(bool value)
++    {
++        std::lock_guard lock(activationMutex);
++        const bool previous = active.load(std::memory_order_relaxed);
++        if (previous != value) {
++            generation.fetch_add(1,std::memory_order_acq_rel);
++            active.store(value,std::memory_order_release);
++        }
++        if (value && !previous) Report(Status::Waiting);
++    }
++    bool Active() { return active.load(std::memory_order_acquire); }
++    bool Available() { return installed.load(std::memory_order_acquire); }
++    std::uint64_t FramesDrawn() { return drawn.load(std::memory_order_acquire); }
++    const char* StatusText() { return Text(status.load()); }
++
++    void BindQueue(IDXGISwapChain* chain, IUnknown* creationQueue)
++    {
++        if (!chain || !creationQueue) return;
++        ComPtr<ID3D12CommandQueue> queue;
++        if (FAILED(creationQueue->QueryInterface(IID_PPV_ARGS(&queue))) || queue->GetDesc().Type != D3D12_COMMAND_LIST_TYPE_DIRECT) return;
++        chain->SetPrivateDataInterface(QueueKey,queue.Get());
++        DXGI_SWAP_CHAIN_DESC desc{};
++        UINT existingSpace = 0, bytes = sizeof(existingSpace);
++        // A factory wrapper may call another creation entry point and set HDR
++        // before returning. Do not overwrite that successful SetColorSpace1.
++        const bool hasSpace = SUCCEEDED(chain->GetPrivateData(ColorKey,&bytes,&existingSpace)) && bytes == sizeof(existingSpace);
++        if (!hasSpace && SUCCEEDED(chain->GetDesc(&desc))) {
++            const auto space = desc.BufferDesc.Format == DXGI_FORMAT_R16G16B16A16_FLOAT ?
++                DXGI_COLOR_SPACE_RGB_FULL_G10_NONE_P709 : DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709;
++            SetColorSpace(chain,std::uint32_t(space));
++        }
++    }
++    void SetColorSpace(IDXGISwapChain* chain, std::uint32_t space)
++    {
++        if (chain) chain->SetPrivateData(ColorKey,sizeof(space),&space);
++    }
++    ID3D12CommandQueue* AcquireQueue(IDXGISwapChain* chain)
++    {
++        if (!chain) return nullptr;
++        auto queue = Queue(chain);
++        auto* result = queue.Get();
++        if (result) result->AddRef();
++        return result;
++    }
++    void RefreshQueue(IDXGISwapChain* chain, std::uint32_t count, IUnknown* const* queues)
++    {
++        if (!chain || !queues) return;
++        DXGI_SWAP_CHAIN_DESC desc{};
++        if (!count && SUCCEEDED(chain->GetDesc(&desc))) count = desc.BufferCount;
++        bool same = count > 0 && count <= 16 && queues[0];
++        const auto first = same ? Identity(queues[0]) : 0;
++        for (std::uint32_t i = 1; same && i < count; ++i) same = first && Identity(queues[i]) == first;
++        ComPtr<ID3D12CommandQueue> queue;
++        if (!same || FAILED(queues[0]->QueryInterface(IID_PPV_ARGS(&queue))) || queue->GetDesc().Type != D3D12_COMMAND_LIST_TYPE_DIRECT) {
++            chain->SetPrivateDataInterface(QueueKey,nullptr); return;
++        }
++        // Do not reset a successful SetColorSpace1 when only queue assignment changes.
++        chain->SetPrivateDataInterface(QueueKey,queue.Get());
++    }
++
++    bool OnPresent(IDXGISwapChain* chain) try
++    {
++        if (!chain || !Active() || !Available()) return false;
++        const auto stamp = generation.load(std::memory_order_acquire);
++        std::unique_lock lock(rendererMutex,std::try_to_lock);
++        if (!lock.owns_lock()) return false;
++        DXGI_SWAP_CHAIN_DESC desc{};
++        if (FAILED(chain->GetDesc(&desc)) || !desc.OutputWindow || IsIconic(desc.OutputWindow)) return false;
++        // Ignore helper/off-screen swapchains and other processes' windows.
++        DWORD process = 0; GetWindowThreadProcessId(desc.OutputWindow,&process);
++        if (process != GetCurrentProcessId() || GetAncestor(GetForegroundWindow(),GA_ROOT) != GetAncestor(desc.OutputWindow,GA_ROOT)) return false;
++        ComPtr<IDXGISwapChain3> sc;
++        ComPtr<ID3D12Resource> buffer;
++        ComPtr<ID3D12Device> device, queueDevice;
++        if (FAILED(chain->QueryInterface(IID_PPV_ARGS(&sc))) ||
++            FAILED(sc->GetBuffer(sc->GetCurrentBackBufferIndex(),IID_PPV_ARGS(&buffer))) ||
++            FAILED(buffer->GetDevice(IID_PPV_ARGS(&device)))) return false;
++        const auto bufferDescription = buffer->GetDesc();
++        if (bufferDescription.Width > UINT_MAX) return false;
++        const auto rectangle = Layout(UINT(bufferDescription.Width),bufferDescription.Height);
++        if (!rectangle.width) return false;
++        auto queue = Queue(chain);
++        if (!queue) { Report(Status::NoQueue); return false; }
++        const int mode = ColorMode(chain,bufferDescription.Format);
++        if (mode < 0 || bufferDescription.SampleDesc.Count != 1 ||
++            !(bufferDescription.Flags & D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET) || device->GetNodeCount() != 1) {
++            Report(Status::Unsupported); return false;
++        }
++        if (queue->GetDesc().Type != D3D12_COMMAND_LIST_TYPE_DIRECT || queue->GetDesc().NodeMask > 1 ||
++            FAILED(queue->GetDevice(IID_PPV_ARGS(&queueDevice))) || Identity(queueDevice.Get()) != Identity(device.Get())) {
++            Report(Status::WrongDevice); return false;
++        }
++        const auto identity = Identity(chain);
++        if (renderer && (renderer->chain != identity || Identity(renderer->device.Get()) != Identity(device.Get()) ||
++            Identity(renderer->queue.Get()) != Identity(queue.Get()) || renderer->format != bufferDescription.Format)) {
++            if (!Completed(*renderer)) return false;
++            delete renderer; renderer = nullptr;
++        }
++        if (!renderer) {
++            const auto now = std::chrono::steady_clock::now();
++            if (now < retryAfter) return false;
++            retryAfter = now + std::chrono::seconds(1);
++            auto next = std::make_unique<Renderer>();
++            next->chain = identity;
++            if (!Initialize(*next,device.Get(),queue.Get(),bufferDescription.Format,desc.OutputWindow)) return false;
++            renderer = next.release();
++        }
++        auto& r = *renderer;
++        const UINT64 completed = r.fence->GetCompletedValue();
++        if (completed == UINT64_MAX || FAILED(device->GetDeviceRemovedReason())) { Report(Status::DeviceLost); return false; }
++        if (r.uncertainSubmission) { Report(Status::Submission); return false; }
++        unsigned index = SlotCount;
++        for (unsigned offset = 0; offset < SlotCount; ++offset) {
++            const auto i = (r.nextSlot + offset) % SlotCount;
++            if (SlotReady(r.slots[i].fence,completed)) { index = i; break; }
++        }
++        if (index == SlotCount) return false; // Never wait for a busy frame slot at Present.
++        const auto now = std::chrono::steady_clock::now();
++        if (r.frameGeneration != stamp || Ui::NeedsRender() || Ui::Animating() || now - r.lastUpdate >= std::chrono::milliseconds(100)) {
++            const auto result = Ui::TryRender(r.pixels.data(),RenderWidth*4,RenderWidth,RenderHeight);
++            if (result == Ui::RenderResult::kNoFont) { Report(Status::Font); return false; }
++            if (result == Ui::RenderResult::kReady) { r.frameGeneration = stamp; ++r.frameVersion; r.lastUpdate = now; }
++            else if (r.frameGeneration != stamp) return false;
++        }
++        if (!Active() || generation.load(std::memory_order_acquire) != stamp) return false;
++        auto& slot = r.slots[index];
++        HRESULT hr = slot.allocator->Reset();
++        if (FAILED(hr) || FAILED(hr = slot.list->Reset(slot.allocator.Get(),r.pipeline.Get()))) { Report(Status::Submission,hr); return false; }
++        if (slot.version != r.frameVersion) {
++            for (UINT y = 0; y < RenderHeight; ++y)
++                std::memcpy(slot.mapped + r.footprint.Offset + SIZE_T(y) * r.footprint.Footprint.RowPitch,
++                    r.pixels.data() + SIZE_T(y) * RenderWidth * 4,SIZE_T(RenderWidth) * 4);
++            if (slot.sampled) { const auto b = Barrier(slot.texture.Get(),D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE,D3D12_RESOURCE_STATE_COPY_DEST); slot.list->ResourceBarrier(1,&b); }
++            D3D12_TEXTURE_COPY_LOCATION target{}; target.pResource = slot.texture.Get(); target.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
++            D3D12_TEXTURE_COPY_LOCATION source{}; source.pResource = slot.upload.Get(); source.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT; source.PlacedFootprint = r.footprint;
++            slot.list->CopyTextureRegion(&target,0,0,0,&source,nullptr);
++            const auto b = Barrier(slot.texture.Get(),D3D12_RESOURCE_STATE_COPY_DEST,D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE); slot.list->ResourceBarrier(1,&b);
++        }
++        auto rtv = r.rtvs->GetCPUDescriptorHandleForHeapStart(); rtv.ptr += SIZE_T(index) * r.rtvStride;
++        device->CreateRenderTargetView(buffer.Get(),nullptr,rtv);
++        auto barrier = Barrier(buffer.Get(),D3D12_RESOURCE_STATE_PRESENT,D3D12_RESOURCE_STATE_RENDER_TARGET);
++        slot.list->ResourceBarrier(1,&barrier);
++        slot.list->OMSetRenderTargets(1,&rtv,FALSE,nullptr);
++        slot.list->SetGraphicsRootSignature(r.root.Get());
++        ID3D12DescriptorHeap* heaps[]{r.srvs.Get()}; slot.list->SetDescriptorHeaps(1,heaps);
++        auto srv = r.srvs->GetGPUDescriptorHandleForHeapStart(); srv.ptr += UINT64(index) * r.srvStride;
++        slot.list->SetGraphicsRootDescriptorTable(0,srv);
++        struct Output { UINT mode; float white; } output{UINT(mode),r.white};
++        static_assert(sizeof(Output)==8);
++        slot.list->SetGraphicsRoot32BitConstants(1,2,&output,0);
++        const D3D12_VIEWPORT viewport{float(rectangle.x),float(rectangle.y),float(rectangle.width),float(rectangle.height),0.0f,1.0f};
++        const D3D12_RECT scissor{rectangle.x,rectangle.y,rectangle.x+rectangle.width,rectangle.y+rectangle.height};
++        slot.list->RSSetViewports(1,&viewport); slot.list->RSSetScissorRects(1,&scissor);
++        slot.list->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
++        slot.list->DrawInstanced(4,1,0,0);
++        barrier = Barrier(buffer.Get(),D3D12_RESOURCE_STATE_RENDER_TARGET,D3D12_RESOURCE_STATE_PRESENT); slot.list->ResourceBarrier(1,&barrier);
++        if (FAILED(hr = slot.list->Close())) { Report(Status::Submission,hr); return false; }
++        // SetActive(false) returns only after any older submission and its
++        // FramesDrawn increment have finished, so an old activation cannot
++        // satisfy the next activation's first-frame acknowledgement.
++        std::lock_guard submitLock(activationMutex);
++        if (!Active() || generation.load(std::memory_order_acquire) != stamp) return false;
++        ID3D12CommandList* lists[]{slot.list.Get()}; queue->ExecuteCommandLists(1,lists);
++        const auto signal = r.nextFence++;
++        if (FAILED(hr = queue->Signal(r.fence.Get(),signal))) {
++            // Execute may already be in flight. Never recycle these resources
++            // without a completion proof; a removed device is safe to retire.
++            r.uncertainSubmission = true; Report(Status::Submission,hr);
++            // Still request a full Present1 update: the backbuffer may already
++            // have changed. No FramesDrawn acknowledgement is issued.
++            return true;
++        }
++        slot.fence = r.lastFence = signal; slot.version = r.frameVersion; slot.sampled = true;
++        r.nextSlot = (index+1)%SlotCount;
++        drawn.fetch_add(1,std::memory_order_release); Report(Status::Ready);
++        return true;
++    }
++    catch (...) {
++        Report(Status::Resources,E_OUTOFMEMORY);
++        return false;
++    }
++
++    bool BeforeResize(IDXGISwapChain* chain)
++    {
++        std::lock_guard lock(rendererMutex);
++        if (!renderer || renderer->chain != Identity(chain)) return true;
++        auto& r = *renderer;
++        if (!Completed(r)) {
++            if (r.uncertainSubmission || !r.event || FAILED(r.fence->SetEventOnCompletion(r.lastFence,r.event)) ||
++                WaitForSingleObject(r.event,1000) != WAIT_OBJECT_0 || !Completed(r)) {
++                Report(Status::ResizeBusy); return false;
++            }
++        }
++        delete renderer; renderer = nullptr;
++        return true;
++    }
++}
+diff --git a/plugin/src/captain_hud.h b/plugin/src/captain_hud.h
+new file mode 100644
+index 0000000..2f4e9b4
+--- /dev/null
++++ b/plugin/src/captain_hud.h
+@@ -0,0 +1,34 @@
++#pragma once
++
++#include "captain_hud_layout.h"
++#include <cstdint>
++
++struct IUnknown;
++struct IDXGISwapChain;
++struct ID3D12CommandQueue;
++
++namespace CaptainHud
++{
++    using LogFn = void (*)(const char*);
++
++    // Main-thread presentation state only. It never changes pages, inputs,
++    // camera, game objects, native travel or the handheld screen writer.
++    void SetActive(bool active);
++    bool Active();
++    bool Available();                 // required DXGI hooks installed
++    std::uint64_t FramesDrawn();       // accepted submissions, not GPU readback
++    const char* StatusText();          // static string, safe on the game thread
++
++    // Called only by the existing Camera DXGI hooks.
++    void Configure(LogFn log, bool hooksInstalled);
++    void BindQueue(IDXGISwapChain* chain, IUnknown* creationQueue);
++    // The caller must Release the returned exact, captured queue. No heuristic
++    // fallback is provided; used to order camera capture before HUD rendering.
++    ID3D12CommandQueue* AcquireQueue(IDXGISwapChain* chain);
++    void SetColorSpace(IDXGISwapChain* chain, std::uint32_t colorSpace);
++    void RefreshQueue(IDXGISwapChain* chain, std::uint32_t count, IUnknown* const* queues);
++    bool OnPresent(IDXGISwapChain* chain); // true if the backbuffer may have been modified
++    // Returns false if pending work could not be retired within the bound.
++    // The resize hook then returns DXGI_ERROR_WAS_STILL_DRAWING for a retry.
++    bool BeforeResize(IDXGISwapChain* chain);
++}
+diff --git a/plugin/src/captain_hud_layout.h b/plugin/src/captain_hud_layout.h
+new file mode 100644
+index 0000000..3624fe3
+--- /dev/null
++++ b/plugin/src/captain_hud_layout.h
+@@ -0,0 +1,34 @@
++#pragma once
++
++#include <algorithm>
++#include <cstdint>
++
++namespace CaptainHud
++{
++    constexpr std::uint32_t RenderWidth = 800;
++    constexpr std::uint32_t RenderHeight = 720;
++    constexpr float Aspect = float(RenderHeight) / float(RenderWidth);
++
++    struct Rect { int x = 0, y = 0, width = 0, height = 0; };
++
++    // Scale with screen height, so ultrawide screens do not inflate the panel.
++    // Preserve the full logical page; no cropping of controls or footer.
++    inline Rect Layout(std::uint32_t width, std::uint32_t height)
++    {
++        if (width < 320 || height < 240 || width > 32768 || height > 32768) return {};
++        const int margin = std::clamp(int(height / 48), 8, 48);
++        const int maxWidth = int(width) - 2 * margin;
++        const int maxHeight = int(height) - 2 * margin;
++        int w = std::min({std::clamp(int(height * 45 / 100), 280, 800), maxWidth,
++                          maxHeight * int(RenderWidth) / int(RenderHeight)});
++        int h = w * int(RenderHeight) / int(RenderWidth);
++        if (w < 1 || h < 1) return {};
++        return {int(width) - margin - w, margin, w, h};
++    }
++
++    inline bool SlotReady(std::uint64_t submitted, std::uint64_t completed)
++    {
++        // UINT64_MAX is the device-removed sentinel, not a completed frame.
++        return completed != UINT64_MAX && (!submitted || submitted <= completed);
++    }
++}
+diff --git a/plugin/src/captain_hud_shader.h b/plugin/src/captain_hud_shader.h
+new file mode 100644
+index 0000000..f409af2
+--- /dev/null
++++ b/plugin/src/captain_hud_shader.h
+@@ -0,0 +1,36 @@
++#pragma once
++
++// Shared by the DX12 compositor and the Windows shader compiler build gate.
++namespace CaptainHud
++{
++inline constexpr char Shader[] = R"hlsl(
++Texture2D<float4> phone : register(t0);
++SamplerState filtering : register(s0);
++cbuffer OutputSpace : register(b0) { uint mode; float whiteNits; };
++struct Vertex { float4 position : SV_Position; float2 uv : TEXCOORD0; };
++Vertex VS(uint id : SV_VertexID) {
++    Vertex v;
++    v.uv = float2(id & 1, (id >> 1) & 1);
++    v.position = float4(v.uv.x * 2.0 - 1.0, 1.0 - v.uv.y * 2.0, 0.0, 1.0);
++    return v;
++}
++float linearChannel(float c) {
++    return c <= 0.04045 ? c / 12.92 : pow((c + 0.055) / 1.055, 2.4);
++}
++float3 pq(float3 linearNits) {
++    float3 p = pow(max(linearNits / 10000.0, 0.0), 2610.0 / 16384.0);
++    return pow((3424.0 / 4096.0 + (2413.0 / 128.0) * p) /
++               (1.0 + (2392.0 / 128.0) * p), 2523.0 / 32.0);
++}
++float4 PS(Vertex v) : SV_Target {
++    float3 rgb = phone.Sample(filtering, v.uv).rgb;
++    if (mode == 0) return float4(rgb, 1.0);
++    float3 linearRgb = float3(linearChannel(rgb.r),linearChannel(rgb.g),linearChannel(rgb.b));
++    if (mode == 1) return float4(linearRgb * (whiteNits / 80.0),1.0);
++    float3 rec2020 = float3(dot(linearRgb,float3(0.627404,0.329283,0.043313)),
++                            dot(linearRgb,float3(0.069097,0.919540,0.011362)),
++                            dot(linearRgb,float3(0.016391,0.088013,0.895595)));
++    return float4(pq(rec2020 * whiteNits),1.0);
++}
++)hlsl";
++}
 diff --git a/plugin/src/captain_orbit.cpp b/plugin/src/captain_orbit.cpp
 new file mode 100644
-index 0000000..4a61c19
+index 0000000..435aa26
 --- /dev/null
 +++ b/plugin/src/captain_orbit.cpp
 @@ -0,0 +1,419 @@
@@ -2708,7 +3556,7 @@ index 0000000..4a61c19
 +            if (summary!=lastSummary) {
 +                lastSummary=summary;
 +                const auto stations=std::count_if(out.entries.begin(),out.entries.end(),[](const Entry& entry){return entry.kind==Kind::Station;});
-+                REX::INFO("captain 0.5.19: orbit home={:08X} planet={:08X} cells={} candidates={} ships={} stations={} partial={} positioned={} homePosition={} homeAxes={} unavailablePositions={} rangeMismatches={}",
++                REX::INFO("captain 0.5.20: orbit home={:08X} planet={:08X} cells={} candidates={} ships={} stations={} partial={} positioned={} homePosition={} homeAxes={} unavailablePositions={} rangeMismatches={}",
 +                    home.id,planet,cells.count,collector.count,out.entries.size()-static_cast<std::size_t>(stations),stations,out.truncated,positioned,homePosition,homeAxes,unavailablePositions,rangeMismatches);
 +            }
 +            return out;
@@ -4299,6 +5147,109 @@ index 0000000..3de8373
 +        }
 +        return Detail::Fail(error, "Patrol released; unexpected flight state.");
 +    }
++}
+diff --git a/plugin/src/captain_perspective.cpp b/plugin/src/captain_perspective.cpp
+new file mode 100644
+index 0000000..03e7fda
+--- /dev/null
++++ b/plugin/src/captain_perspective.cpp
+@@ -0,0 +1,78 @@
++#include "pch.h"
++#include "captain_perspective.h"
++
++#include <limits>
++
++#ifndef WIN32_LEAN_AND_MEAN
++#define WIN32_LEAN_AND_MEAN
++#endif
++#ifndef NOMINMAX
++#define NOMINMAX
++#endif
++#include <windows.h>
++
++namespace CaptainPerspective
++{
++    namespace
++    {
++        template<class T> bool ReadAt(std::uintptr_t address, std::size_t offset, T& out)
++        {
++            SIZE_T read = 0;
++            return address && offset <= std::numeric_limits<std::uintptr_t>::max() - address &&
++                ReadProcessMemory(GetCurrentProcess(), reinterpret_cast<const void*>(address + offset),
++                                  &out, sizeof(out), &read) && read == sizeof(out);
++        }
++
++        bool Bindings(std::uintptr_t base)
++        {
++            std::uint32_t pe{}, signature{}, stamp{}, image{};
++            return ReadAt(base, 0x3C, pe) && pe < 0x1000 &&
++                ReadAt(base, pe, signature) && signature == 0x4550 &&
++                ReadAt(base, pe + 8, stamp) && stamp == 0x6A1E0C18 &&
++                ReadAt(base, pe + 24 + 56, image) && image == 0x089C2000 &&
++                REL::ID(937788).address() == base + 0x61DD460 &&
++                REL::ID(459725).address() == base + 0x4D04F88 &&
++                REL::ID(459617).address() == base + 0x4D04360 &&
++                REL::ID(459751).address() == base + 0x4D05BC8;
++        }
++    }
++
++    View Read(std::uint64_t epoch, bool (*stillCurrent)(std::uint64_t))
++    {
++        if (!stillCurrent || !stillCurrent(epoch)) return View::Unknown;
++        const auto base = reinterpret_cast<std::uintptr_t>(GetModuleHandleW(nullptr));
++        if (!Bindings(base) || !stillCurrent(epoch)) return View::Unknown;
++
++        // Pinned TESCamera.currentState +0x10 and PlayerCamera.cameraStates
++        // +0x188 match native SetCameraState 113375 on the supplied runtime.
++        // First-person is slot 0, normal third-person slot 20 (+0x228).
++        // The inline CommonLib QCameraEquals performs this same comparison;
++        // no call to its historical, unavailable REL ID 0 is made here.
++        std::uintptr_t camera{}, cameraVtable{}, active{}, first{}, third{}, stateVtable{};
++        if (!ReadAt(base, 0x61DD460, camera) || !camera ||
++            !ReadAt(camera, 0, cameraVtable) || cameraVtable != base + 0x4D04F88 ||
++            !ReadAt(camera, 0x10, active) || !active ||
++            !ReadAt(camera, 0x188, first) || !ReadAt(camera, 0x228, third) ||
++            !ReadAt(active, 0, stateVtable) || !stillCurrent(epoch)) return View::Unknown;
++
++        View result = View::Unknown;
++        std::size_t slot = 0;
++        if (active == first && active != third && stateVtable == base + 0x4D04360) {
++            result = View::FirstPerson; slot = 0x188;
++        } else if (active == third && active != first && stateVtable == base + 0x4D05BC8) {
++            result = View::ThirdPerson; slot = 0x228;
++        }
++        if (result == View::Unknown) return result;
++
++        // A camera switch, load, or invalidated snapshot cannot publish an
++        // overlay decision assembled from two different states.
++        std::uintptr_t currentCamera{}, currentState{}, currentSlot{}, currentCameraVtable{}, currentStateVtable{};
++        if (!ReadAt(camera, 0, currentCameraVtable) || currentCameraVtable != cameraVtable ||
++            !ReadAt(active, 0, currentStateVtable) || currentStateVtable != stateVtable ||
++            !ReadAt(camera, slot, currentSlot) || currentSlot != active ||
++            !ReadAt(camera, 0x10, currentState) || currentState != active ||
++            !ReadAt(base, 0x61DD460, currentCamera) || currentCamera != camera ||
++            !stillCurrent(epoch)) return View::Unknown;
++        return result;
++    }
++}
+diff --git a/plugin/src/captain_perspective.h b/plugin/src/captain_perspective.h
+new file mode 100644
+index 0000000..41c0ccd
+--- /dev/null
++++ b/plugin/src/captain_perspective.h
+@@ -0,0 +1,13 @@
++#pragma once
++
++#include <cstdint>
++
++namespace CaptainPerspective
++{
++    enum class View : std::uint8_t { Unknown, FirstPerson, ThirdPerson };
++
++    // Call on the existing game task. Only the two ordinary character camera
++    // states qualify; flight, dialogue, photo and free cameras remain Unknown.
++    // Reads a bounded snapshot and retains no game pointer between calls.
++    View Read(std::uint64_t epoch, bool (*stillCurrent)(std::uint64_t));
 +}
 diff --git a/plugin/src/captain_quest_index.h b/plugin/src/captain_quest_index.h
 new file mode 100644
@@ -6612,10 +7563,10 @@ index 991f3d4..064faa9 100644
  			{ "飞船中继", "Ship relay" },
  			{ "城市网络", "City network" },
 diff --git a/plugin/src/main.cpp b/plugin/src/main.cpp
-index 376e2bd..c18026f 100644
+index 376e2bd..ad7b937 100644
 --- a/plugin/src/main.cpp
 +++ b/plugin/src/main.cpp
-@@ -32,12 +32,16 @@
+@@ -32,12 +32,18 @@
  #include "ui.h"
  #include "quests.h"
  #include "stats.h"
@@ -6629,10 +7580,12 @@ index 376e2bd..c18026f 100644
 +#include "captain_undock.h"
 +#include "captain_ui_navigation.h"
 +#include "captain_cruise_throttle.h"
++#include "captain_hud.h"
++#include "captain_perspective.h"
  
  #include <algorithm>
  #include <array>
-@@ -274,14 +278,18 @@ namespace
+@@ -274,14 +280,18 @@ namespace
  		using UF = RE::USER_EVENT_FLAG;
  		using OF = RE::OTHER_EVENT_FLAG;
  		const auto user = UF::Fighting | UF::Sneaking | UF::Jumping;
@@ -6656,7 +7609,18 @@ index 376e2bd..c18026f 100644
  	}
  
  	// controller rumble, if enabled in the Settings app
-@@ -339,9 +347,46 @@ namespace
+@@ -336,12 +346,57 @@ namespace
+ 	std::size_t                        g_model = 0;
+ 	std::atomic_bool                   g_ready{ false };
+ 	bool                               g_open = false;
++	bool                               g_hudOpen = false;
++	bool                               g_hudVisible = false;
++	bool                               g_hudReady = false;
++	bool                               g_lastCloseWasHud = false;
++	std::uint64_t                      g_hudFrame = 0;
++	std::chrono::steady_clock::time_point g_hudFrameAt{};
++	std::chrono::steady_clock::time_point g_holsterUntil{};
++	bool                               g_holstering = false;
  	bool                               g_preloaded = false;  // current model shown once (see QueuePreloadOpen)
  	int                                g_refusedCloses = 0;  // closes refused in a row (outside game menus)
  	bool                               g_openKeyDown = false;
@@ -6704,7 +7668,7 @@ index 376e2bd..c18026f 100644
  	std::uint32_t                      g_acceptQuest = 0;
  	std::uint32_t                      g_acceptWatch = 0;  // accepted remotely: track it once its objectives show
  	std::chrono::steady_clock::time_point g_acceptUntil{};
-@@ -355,6 +400,159 @@ namespace
+@@ -355,6 +410,164 @@ namespace
  		std::size_t                           binding;
  	};
  	std::deque<Step> g_steps;
@@ -6730,13 +7694,16 @@ index 376e2bd..c18026f 100644
 +			const bool loading = event.opType == Op::kLoadMostRecent || event.opType == Op::kQuickload ||
 +			                     event.opType == Op::kLoad || event.opType == Op::kLoadNamedFile;
 +			if (loading && event.status == Status::kBegin) {
-+				CaptainCruiseThrottle::Release();
-+				CaptainContacts::Invalidate(true);
 +				g_captainLoadingSave.store(true, std::memory_order_release);
 +				g_captainLoadEpoch.fetch_add(1, std::memory_order_acq_rel);
++				CaptainHud::SetActive(false);
++				CaptainCruiseThrottle::Release();
++				CaptainContacts::Invalidate(true);
 +			} else if (loading && (event.status == Status::kLoadSucceeded || event.status == Status::kFailed || event.status == Status::kLoadDispatchRefused)) {
-+				CaptainContacts::Invalidate(false);
++				g_captainLoadingSave.store(true, std::memory_order_release);
 +				g_captainLoadEpoch.fetch_add(1, std::memory_order_acq_rel);
++				CaptainHud::SetActive(false);
++				CaptainContacts::Invalidate(false);
 +				g_captainLoadingSave.store(false, std::memory_order_release);
 +			}
 +			return RE::BSEventNotifyControl::kContinue;
@@ -6747,9 +7714,11 @@ index 376e2bd..c18026f 100644
 +	public:
 +		RE::BSEventNotifyControl ProcessEvent(const RE::TESLoadGameEvent&, RE::BSTEventSource<RE::TESLoadGameEvent>*) override
 +		{
++			g_captainLoadingSave.store(true, std::memory_order_release);
++			g_captainLoadEpoch.fetch_add(1, std::memory_order_acq_rel);
++			CaptainHud::SetActive(false);
 +			CaptainCruiseThrottle::Release();
 +			CaptainContacts::Invalidate(false);
-+			g_captainLoadEpoch.fetch_add(1, std::memory_order_acq_rel);
 +			g_captainLoadingSave.store(false, std::memory_order_release);
 +			return RE::BSEventNotifyControl::kContinue;
 +		}
@@ -6763,13 +7732,13 @@ index 376e2bd..c18026f 100644
 +		auto* operations = RE::SaveLoadEvent::GetEventSource();
 +		auto* loaded = RE::TESLoadGameEvent::GetEventSource();
 +		if (!operations || !loaded) {
-+			REX::ERROR("captain 0.5.19: save-load observers unavailable; remote flight orders disabled");
++			REX::ERROR("captain 0.5.20: save-load observers unavailable; remote flight orders disabled");
 +			return;
 +		}
 +		operations->RegisterSink(&g_captainSaveLoadSink);
 +		loaded->RegisterSink(&g_captainLoadedSink);
 +		g_captainLoadObserversReady = true;
-+		REX::INFO("captain 0.5.19: save-load observers ready");
++		REX::INFO("captain 0.5.20: save-load observers ready");
 +	}
 +	bool CaptainOrderCurrent(std::uint64_t epoch)
 +	{
@@ -6786,7 +7755,7 @@ index 376e2bd..c18026f 100644
 +		g_captainThrottlePercent = -1;
 +		std::erase_if(g_steps, [](const Step& step) { return step.binding == kStepCaptainThrottle; });
 +		g_captainThrottleDetail = detail;
-+		if (active) REX::INFO("captain 0.5.19: THROTTLE hold released after {} updates: {}", g_captainThrottleDispatches, detail);
++		if (active) REX::INFO("captain 0.5.20: THROTTLE hold released after {} updates: {}", g_captainThrottleDispatches, detail);
 +		g_captainThrottleDispatches = 0;
 +	}
 +	std::string StopCaptainPatrol(CaptainPatrol::StopReason reason, const std::string& detail, bool forget = false)
@@ -6805,7 +7774,7 @@ index 376e2bd..c18026f 100644
 +		if (active || reason == CaptainPatrol::StopReason::Released ||
 +		    reason == CaptainPatrol::StopReason::FlightUnavailable || reason == CaptainPatrol::StopReason::PathFailed || outcome != detail)
 +			g_captainPatrolDetail = outcome;
-+		if (active) REX::INFO("captain 0.5.19: PATROL stopped: {}", outcome);
++		if (active) REX::INFO("captain 0.5.20: PATROL stopped: {}", outcome);
 +		return outcome;
 +	}
 +	std::string StopCaptainFollow(const std::string& detail, bool forget = false)
@@ -6821,7 +7790,7 @@ index 376e2bd..c18026f 100644
 +		}
 +		bool released = false;
 +		const auto result = Stats::CaptainStopFollow(forget, &released, active ? detail : std::string{});
-+		if (active) REX::INFO("captain 0.5.19: follow release confirmed={}: {} {}", released, detail, result);
++		if (active) REX::INFO("captain 0.5.20: follow release confirmed={}: {} {}", released, detail, result);
 +		return released ? std::string{} : result.empty() ? "The previous autopilot path could not be released. Retry Stop autopilot." : result;
 +	}
 +	void ClearCaptainFlightOrders(const char* reason)
@@ -6859,12 +7828,12 @@ index 376e2bd..c18026f 100644
 +		CaptainContacts::CancelTravel();
 +		g_captainPadChecks = 0;
 +		Ui::ClearCaptainCommand();
-+		if (active || removed) REX::INFO("captain 0.5.19: pending orders/checks cleared: {}", reason);
++		if (active || removed) REX::INFO("captain 0.5.20: pending orders/checks cleared: {}", reason);
 +	}
  
  	// last successful open / close; the next one waits until its animation is over
  	constexpr auto                        kActionGap = std::chrono::milliseconds(2500);
-@@ -366,7 +564,7 @@ namespace
+@@ -366,7 +579,7 @@ namespace
  	// A game menu that takes the controls is up (pause menu, console, ...). The phone ignores its keys and buttons
  	// then: B closes the pause menu and must not also put the phone away (the engine refuses the close while the menu
  	// is up, which looked like a stale phone and gave the controls back with the phone still in hand).
@@ -6873,7 +7842,7 @@ index 376e2bd..c18026f 100644
  	{
  		static const RE::BSFixedString kMenus[] = { "PauseMenu", "Console", "MessageBoxMenu", "LoadingMenu", "DataMenu",
  			"InventoryMenu", "MainMenu", "PhotoModeMenu", "DialogueMenu", "BarterMenu", "ContainerMenu",
-@@ -376,7 +574,7 @@ namespace
+@@ -376,7 +589,7 @@ namespace
  		static auto next = std::chrono::steady_clock::time_point{};
  		static bool open = false;
  		const auto  now = std::chrono::steady_clock::now();
@@ -6882,7 +7851,7 @@ index 376e2bd..c18026f 100644
  		next = now + std::chrono::milliseconds(50);
  		open = false;
  		if (auto* ui = RE::UI::GetSingleton()) {
-@@ -390,6 +588,226 @@ namespace
+@@ -390,6 +603,226 @@ namespace
  		return open;
  	}
  
@@ -6922,10 +7891,10 @@ index 376e2bd..c18026f 100644
 +		++g_captainThrottleDispatches;
 +		if (g_captainThrottleDispatches == 1) {
 +			g_captainThrottleDetail = "Holding " + std::to_string(order.percent) + "%";
-+			REX::INFO("captain 0.5.19: THROTTLE hold started ship={:08X} target={}pct interval=500ms", order.ship, order.percent);
++			REX::INFO("captain 0.5.20: THROTTLE hold started ship={:08X} target={}pct interval=500ms", order.ship, order.percent);
 +			Stats::HudNotify("Throttle hold: " + std::to_string(order.percent) + "%.");
 +		} else if (g_captainThrottleDispatches % 60 == 0) {
-+			REX::INFO("captain 0.5.19: THROTTLE hold ongoing ship={:08X} target={}pct updates={}", order.ship, order.percent, g_captainThrottleDispatches);
++			REX::INFO("captain 0.5.20: THROTTLE hold ongoing ship={:08X} target={}pct updates={}", order.ship, order.percent, g_captainThrottleDispatches);
 +		}
 +	}
 +
@@ -6975,10 +7944,10 @@ index 376e2bd..c18026f 100644
 +			++g_captainPatrolLegs;
 +			g_captainPatrolDetail = "Patrolling";
 +			if (g_captainPatrolLegs == 1) {
-+				REX::INFO("captain 0.5.19: PATROL started ship={:08X} radius=2500-space-units speed=0.5", order.ship);
++				REX::INFO("captain 0.5.20: PATROL started ship={:08X} radius=2500-space-units speed=0.5", order.ship);
 +				Stats::HudNotify("Local patrol started.");
 +			} else if (order.waypoint == 0) {
-+				REX::INFO("captain 0.5.19: PATROL lap {} ship={:08X}", g_captainPatrol.Laps() + 1, order.ship);
++				REX::INFO("captain 0.5.20: PATROL lap {} ship={:08X}", g_captainPatrol.Laps() + 1, order.ship);
 +			}
 +		}
 +		const auto result = g_captainPatrol.TickDistance(Context::Ready, order.ship, order.star, epoch,
@@ -7019,7 +7988,7 @@ index 376e2bd..c18026f 100644
 +		next = now + std::chrono::milliseconds(500);
 +		const auto error = Stats::CaptainPollFollow();
 +		if (!error.empty()) {
-+			REX::INFO("captain 0.5.19: autopilot result: {}", error);
++			REX::INFO("captain 0.5.20: autopilot result: {}", error);
 +			Stats::HudNotify(error);
 +		}
 +	}
@@ -7042,10 +8011,10 @@ index 376e2bd..c18026f 100644
 +		if (!CaptainOrderCurrent(g_captainUndockWatch.Epoch())) { g_captainUndockWatch.Reset(); return; }
 +		const auto result = g_captainUndockWatch.Observe(observation, g_captainLoadEpoch.load(std::memory_order_acquire), now);
 +		if (result == CaptainUndock::Result::Confirmed) {
-+			REX::INFO("captain 0.5.19: UNDOCK observed ship {:08X} undocked (3 stable samples)", ship);
++			REX::INFO("captain 0.5.20: UNDOCK observed ship {:08X} undocked (3 stable samples)", ship);
 +			Stats::HudNotify("Home ship is undocked.");
 +		} else if (result == CaptainUndock::Result::TimedOut) {
-+			REX::WARN("captain 0.5.19: UNDOCK not confirmed within 60 seconds");
++			REX::WARN("captain 0.5.20: UNDOCK not confirmed within 60 seconds");
 +			if (!GameMenuOpen()) Stats::HudNotify("Undock was not confirmed.");
 +		}
 +	}
@@ -7054,8 +8023,8 @@ index 376e2bd..c18026f 100644
 +	{
 +		if (g_captainLoadingSave.load(std::memory_order_acquire) || GameMenuOpen()) return;
 +		const auto state = Stats::CaptainReadCruiseState();
-+		if (state.available) REX::INFO("captain 0.5.19: PAD cruise {} open={} active={} course={:08X}", phase, g_open, state.active, state.course);
-+		else REX::INFO("captain 0.5.19: PAD cruise {} status unavailable", phase);
++		if (state.available) REX::INFO("captain 0.5.20: PAD cruise {} open={} active={} course={:08X}", phase, g_open, state.active, state.course);
++		else REX::INFO("captain 0.5.20: PAD cruise {} status unavailable", phase);
 +	}
 +	void ObserveCaptainPadCruise()
 +	{
@@ -7082,7 +8051,7 @@ index 376e2bd..c18026f 100644
 +			if (GameMenuOpen() || g_captainLoadingSave.load(std::memory_order_acquire)) detail = "game menu or save load active";
 +			else state = Stats::CaptainObserveTakeoff(ship, detail);
 +			if (detail != g_captainTakeoffLastDetail) {
-+				REX::INFO("captain 0.5.19: TAKEOFF observation ship={:08X}: {}", ship, detail);
++				REX::INFO("captain 0.5.20: TAKEOFF observation ship={:08X}: {}", ship, detail);
 +				g_captainTakeoffLastDetail = std::move(detail);
 +			}
 +		}
@@ -7091,35 +8060,196 @@ index 376e2bd..c18026f 100644
 +		if (!CaptainOrderCurrent(g_captainTakeoffWatch.Epoch())) {
 +			g_captainTakeoffWatch.Reset();
 +			g_captainTakeoffLastDetail.clear();
-+			REX::INFO("captain 0.5.19: TAKEOFF observation cancelled during save load");
++			REX::INFO("captain 0.5.20: TAKEOFF observation cancelled during save load");
 +			return;
 +		}
 +		const auto result = g_captainTakeoffWatch.Observe(state, g_captainLoadEpoch.load(std::memory_order_acquire), now);
 +		if (result == CaptainTakeoff::Result::Confirmed) {
-+			REX::INFO("captain 0.5.19: TAKEOFF observed home ship {:08X} in space (3 stable samples)", ship);
++			REX::INFO("captain 0.5.20: TAKEOFF observed home ship {:08X} in space (3 stable samples)", ship);
 +			Stats::HudNotify("Home ship is now in space.");
 +		} else if (result == CaptainTakeoff::Result::TimedOut) {
-+			REX::WARN("captain 0.5.19: TAKEOFF not confirmed within 60 seconds; last observation: {}", g_captainTakeoffLastDetail);
++			REX::WARN("captain 0.5.20: TAKEOFF not confirmed within 60 seconds; last observation: {}", g_captainTakeoffLastDetail);
 +			if (!GameMenuOpen()) Stats::HudNotify("Takeoff was not confirmed.");
 +		} else if (result == CaptainTakeoff::Result::Cancelled) {
-+			REX::INFO("captain 0.5.19: TAKEOFF observation cancelled (save or ship context changed)");
++			REX::INFO("captain 0.5.20: TAKEOFF observation cancelled (save or ship context changed)");
 +		}
 +	}
 +
  	void QueuePreloadOpen()
  	{
  		using namespace std::chrono_literals;
-@@ -473,7 +891,9 @@ namespace
- 	// Returns true when the engine performed the action.
+@@ -470,25 +903,181 @@ namespace
+ 		g_steps.push_back({ std::chrono::steady_clock::now() + a_after, 1 });
+ 	}
+ 
+-	// Returns true when the engine performed the action.
++	std::vector<Web::Block> CaptainHomeActions()
++	{
++		const auto epoch = g_captainLoadEpoch.load(std::memory_order_acquire);
++		if (!CaptainOrderCurrent(epoch)) return {Web::Note("Ship controls are refreshing.")};
++		auto blocks = Stats::CaptainHomeActions(g_captainPatrol.Active() || g_captainPatrolShip,
++		                                      g_captainThrottleHold.Active() || g_captainThrottleShip);
++		return CaptainOrderCurrent(epoch) ? blocks : std::vector<Web::Block>{Web::Note("Ship controls are refreshing.")};
++	}
++
++	void ResetPhonePresentation()
++	{
++		// SetActive(false) also fences the HUD's CPU submission boundary. The
++		// physical texture must stay disabled until a later handheld open.
++		CaptainHud::SetActive(false);
++		const bool restoreHandheld = g_hudOpen;
++		g_open = g_hudOpen = g_hudVisible = g_hudReady = false;
++		g_lastCloseWasHud = false;
++		g_holstering = false;
++		g_holsterUntil = {};
++		Screen::SetActive(false);
++		Camera::SetActive(false);
++		BlockGameInput(false);
++		Ui::ClearCaptainCommand();
++		if (restoreHandheld) LoadScreenOptions();
++		if (g_charging) {
++			g_charging = false;
++			Stats::FadeGame(false);
++		}
++	}
++
++	bool OpenHudPhone()
++	{
++		// A delayed first-person preload may have reached us after a perspective
++		// change. Cancel its remaining slate steps even if the HUD is unavailable.
++		std::erase_if(g_steps, [](const Step& step) { return step.binding < kBindings.size(); });
++		g_holstering = false;
++		const auto epoch = g_captainLoadEpoch.load(std::memory_order_acquire);
++		if (!CaptainOrderCurrent(epoch) || GameMenuOpen(true) ||
++		    CaptainPerspective::Read(epoch, CaptainOrderCurrent) != CaptainPerspective::View::ThirdPerson) return false;
++		if (!CaptainHud::Available()) {
++			REX::WARN("captain: third-person HUD unavailable: {}", CaptainHud::StatusText());
++			Stats::HudNotify("Third-person phone is unavailable. Use first person; details are in PhoneTest.log.");
++			return false;
++		}
++		CaptainHud::SetActive(false);
++		Screen::SetActive(false);
++		Ui::SetOrientation(0, false, 0.9f);
++		Ui::SetInsets(0, 0, 0, 0);
++		Ui::OnOpen();
++		Ui::SetWeb("@cc:home-actions", CaptainHomeActions());
++		g_hudOpen = true; // Reset restores physical settings if the final guard fails.
++		if (!CaptainOrderCurrent(epoch) || GameMenuOpen(true) ||
++		    CaptainPerspective::Read(epoch, CaptainOrderCurrent) != CaptainPerspective::View::ThirdPerson) {
++			ResetPhonePresentation();
++			return false;
++		}
++		g_open = g_hudVisible = true;
++		g_hudReady = false;
++		g_hudFrame = CaptainHud::FramesDrawn();
++		g_hudFrameAt = std::chrono::steady_clock::now();
++		g_holstering = false;
++		g_lastCloseWasHud = false;
++		Camera::SetActive(true);
++		BlockGameInput(true);
++		CaptainHud::SetActive(true);
++		// A load can begin on another thread during UI preparation. Hide again
++		// if its event raced the activation above; the event itself also hides us.
++		if (!CaptainOrderCurrent(epoch)) { ResetPhonePresentation(); return false; }
++		REX::INFO("captain: third-person phone opened; waiting for its first HUD frame");
++		return true;
++	}
++
++	void UpdateHudPhone(bool menu, std::uint64_t epoch)
++	{
++		if (!g_hudOpen) return;
++		if (!CaptainOrderCurrent(epoch)) { ResetPhonePresentation(); return; }
++		if (menu) {
++			if (g_hudVisible) {
++				CaptainHud::SetActive(false);
++				g_hudVisible = g_hudReady = false;
++				Camera::SetActive(false);
++				BlockGameInput(false);
++			}
++			return;
++		}
++		if (CaptainPerspective::Read(epoch, CaptainOrderCurrent) != CaptainPerspective::View::ThirdPerson) {
++			REX::INFO("captain: third-person phone closed after camera or save state changed");
++			ResetPhonePresentation();
++			return;
++		}
++		const auto now = std::chrono::steady_clock::now();
++		if (!g_hudVisible) {
++			g_hudFrame = CaptainHud::FramesDrawn();
++			g_hudFrameAt = now;
++			g_hudReady = false;
++			g_hudVisible = true;
++			Camera::SetActive(true);
++			BlockGameInput(true);
++			CaptainHud::SetActive(true);
++			if (!CaptainOrderCurrent(epoch)) { ResetPhonePresentation(); return; }
++		}
++		const auto frame = CaptainHud::FramesDrawn();
++		if (frame != g_hudFrame) {
++			g_hudFrame = frame;
++			g_hudFrameAt = now;
++			g_hudReady = true;
++		} else if (now - g_hudFrameAt >= std::chrono::seconds(2)) {
++			REX::WARN("captain: third-person HUD stopped drawing; closing and restoring controls: {}", CaptainHud::StatusText());
++			ResetPhonePresentation();
++			Stats::HudNotify("Third-person phone could not draw. Controls restored; details are in PhoneTest.log.");
++		}
++	}
++
++	bool PhoneCanNavigate(bool menu)
++	{
++		return g_open && g_steps.empty() && !menu && (!g_hudOpen ||
++		       (g_hudVisible && g_hudReady && CaptainHud::Active()));
++	}
++
++	std::chrono::milliseconds PhoneCloseDelay(std::chrono::milliseconds handheldDelay)
++	{
++		// The HUD has no lowering animation. Still dispatch on a later game tick,
++		// with all the existing save, ship, menu and command checks in place.
++		return g_lastCloseWasHud ? std::chrono::milliseconds(150) : handheldDelay;
++	}
++
++	// Returns true when the requested phone action has completed or begun.
  	bool Perform(const Binding& a_b)
  	{
++		if (!g_open && a_b.formID != 0x0001901F) {
++			g_lastCloseWasHud = false;
++			return true; // No slate animation belongs to an already closed session.
++		}
++		if (g_hudOpen && a_b.formID != 0x0001901F) {
++			ResetPhonePresentation();
++			g_lastCloseWasHud = true;
++			REX::INFO("captain: third-person phone closed");
++			return true;
++		}
++		if (a_b.formID == 0x0001901F) {
++			const auto epoch = g_captainLoadEpoch.load(std::memory_order_acquire);
++			const auto view = CaptainPerspective::Read(epoch, CaptainOrderCurrent);
++			if (view == CaptainPerspective::View::ThirdPerson) return OpenHudPhone();
++			if (!CaptainOrderCurrent(epoch) || GameMenuOpen(true) || view != CaptainPerspective::View::FirstPerson) {
++				std::erase_if(g_steps, [](const Step& step) { return step.binding < kBindings.size(); });
++				g_holstering = false;
++				REX::INFO("captain: phone opening cancelled because the camera, menu or save changed");
++				return false;
++			}
++		}
 +		LogCaptainCruiseSnapshot(a_b.formID == 0x0001901F ? "before open action" : "before close action");
  		const bool ok = PerformRaw(a_b);
 +		LogCaptainCruiseSnapshot("after slate action");
  		REX::INFO("{} ({:08X}) -> PerformAction returned {}", a_b.name, a_b.formID, ok);
  		if (ok || a_b.formID == 0x0001901F) {
  			g_refusedCloses = 0;
-@@ -489,6 +909,11 @@ namespace
+ 		}
+ 		if (ok) {
++			g_lastCloseWasHud = false;
+ 			g_lastAction = std::chrono::steady_clock::now();
+ 			g_open = a_b.formID == 0x0001901F;
+ 			if (g_open) {
+ 				LoadScreenOptions();
+ 				Ui::OnOpen();
++				Ui::SetWeb("@cc:home-actions", CaptainHomeActions());
+ 				ViewProbe::Run();  // second-view research: log the renderer's view / output tables
+ 			}
  			Screen::SetActive(g_open);
  			Camera::SetActive(g_open);
  			BlockGameInput(g_open);
@@ -7131,7 +8261,19 @@ index 376e2bd..c18026f 100644
  		} else if (g_open && a_b.formID != 0x0001901F && GameMenuOpen()) {
  			// a menu is up: the close comes again once it can run
  			REX::INFO("phone: close refused while a game menu is open; trying again in 1 s");
-@@ -679,7 +1104,7 @@ namespace
+@@ -502,10 +1091,7 @@ namespace
+ 			// loaded while the phone was open: our state survives the load, the player's hands do not.
+ 			// Drop the stale state, otherwise every key press would only retry the close.
+ 			REX::INFO("phone state was stale (not held any more, e.g. after a load); reset to closed");
+-			g_open = false;
+-			Screen::SetActive(false);
+-			Camera::SetActive(false);
+-			BlockGameInput(false);
++			ResetPhonePresentation();
+ 		}
+ 		return ok;
+ 	}
+@@ -679,7 +1265,7 @@ namespace
  
  	bool g_padNavHold = false;  // controller buttons used to open / close are still held
  
@@ -7140,10 +8282,36 @@ index 376e2bd..c18026f 100644
  
  	constexpr float kMusicDuck = 0.10f;  // music volume factor during dialogue
  
-@@ -747,6 +1172,264 @@ namespace
+@@ -705,12 +1291,21 @@ namespace
+ 		return used;
+ 	}
+ 
+-	// weapon out when the phone was asked for: holster it first, open once it is away (or after a timeout)
+-	std::chrono::steady_clock::time_point g_holsterUntil{};
+-	bool                                  g_holstering = false;
+ 	// take the phone out or put it away (open key, controller gesture, B on the home screen)
+ 	void TogglePhone(bool a_afterHolster = false)
+ 	{
++		// A HUD session never enters the hand-animation, holster or preload path.
++		if (g_hudOpen) { Perform(kBindings[1]); return; }
++		if (!g_open) {
++			const auto epoch = g_captainLoadEpoch.load(std::memory_order_acquire);
++			const auto view = CaptainPerspective::Read(epoch, CaptainOrderCurrent);
++			if (view == CaptainPerspective::View::ThirdPerson) { OpenHudPhone(); return; }
++			if (view != CaptainPerspective::View::FirstPerson || !CaptainOrderCurrent(epoch) || GameMenuOpen(true)) {
++				g_holstering = false;
++				Stats::HudNotify("Phone unavailable in this camera view. Use normal first or third person.");
++				return;
++			}
++		}
+ 		if (!a_afterHolster && !g_open) {
+ 			if (g_holstering) return;  // already putting the weapon away for the phone
+ 			if (Stats::IsSneaking()) {  // the hand animation does not play crouched: no phone
+@@ -747,6 +1342,265 @@ namespace
  	// SolNet live pages: "@news", "@story:<quest form ID hex>", "@here", "@ship", "@me"
  	std::vector<Web::Block> LivePage(const std::string& a_id)
  	{
++		if (a_id == "@cc:home-actions") return CaptainHomeActions();
 +		// Release is always usable from a fresh click, including a pending order.
 +		if (a_id == "@cc:throttle-release") {
 +			if (!Ui::TakeCaptainCommand(a_id)) return {Web::Paragraph("Choose Release hold on the throttle page."), Web::Link("Back to throttle", "throttle")};
@@ -7159,9 +8327,9 @@ index 376e2bd..c18026f 100644
 +			return {Web::Paragraph(detail), Web::Note("Use Throttle hold at 0% if you also want to hold the ship stopped."), Web::Link("Back to patrol", "patrol")};
 +		}
 +		if (a_id == "@cc:vessel-follow-stop") {
-+			if (!Ui::TakeCaptainCommand(a_id)) return {Web::Paragraph("Choose Stop autopilot on the radar or vessel page."), Web::Link("Back to Ships & Stations", "@cc:orbit-list")};
++			if (!Ui::TakeCaptainCommand(a_id)) return {Web::Paragraph("Choose Stop following or Stop autopilot in Captain."), Web::Link("Back to Captain", "home")};
 +			const auto error = StopCaptainFollow("Released by Captain");
-+			return {Web::Paragraph(error.empty() ? "Autopilot order released." : error), Web::Link("Back to Ships & Stations", "@cc:orbit-list")};
++			return {Web::Paragraph(error.empty() ? "Autopilot order released." : error), Web::Link("Back to Captain", "home"), Web::Link("Back to Ships & Stations", "@cc:orbit-list")};
 +		}
 +		const bool flightOrder = a_id == "@cc:takeoff-go" || a_id == "@cc:undock-go" || a_id == "@cc:patrol-go" || a_id.rfind("@cc:throttle-go:",0)==0 ||
 +		                         a_id.rfind("@cc:cruise-go:",0)==0 || a_id.rfind("@cc:jump-",0)==0 || a_id.rfind("@cc:contact-travel:",0)==0 ||
@@ -7193,7 +8361,7 @@ index 376e2bd..c18026f 100644
 +				return {Web::Paragraph("Ship or save changed; command cancelled.")};
 +			g_captainVesselRequest = request;
 +			g_captainVesselEpoch = epoch; g_captainVesselSave = save;
-+			g_steps.push_back({std::chrono::steady_clock::now() + std::chrono::milliseconds(2500), kStepCaptainVessel});
++			g_steps.push_back({std::chrono::steady_clock::now() + PhoneCloseDelay(std::chrono::milliseconds(2500)), kStepCaptainVessel});
 +			return {Web::Paragraph("Vessel command queued.")};
 +		}
 +		if (a_id.rfind("@cc:contact-cruise:",0)==0) {
@@ -7216,7 +8384,7 @@ index 376e2bd..c18026f 100644
 +				return {Web::Paragraph("Ship or save changed; contact Cruise cancelled.")};
 +			g_captainContactCruise = order;
 +			g_captainContactCruiseEpoch = epoch; g_captainContactCruiseSave = save;
-+			g_steps.push_back({std::chrono::steady_clock::now() + std::chrono::milliseconds(2500), kStepCaptainContactCruise});
++			g_steps.push_back({std::chrono::steady_clock::now() + PhoneCloseDelay(std::chrono::milliseconds(2500)), kStepCaptainContactCruise});
 +			return {Web::Paragraph("Contact Cruise queued.")};
 +		}
 +		if (a_id.rfind("@cc:contact-travel:",0)==0) {
@@ -7238,8 +8406,8 @@ index 376e2bd..c18026f 100644
 +				return {Web::Paragraph("Save or system changed; contact travel cancelled.")};
 +			g_captainContactCommand=a_id; g_captainContactTarget=target;
 +			g_captainContactShip=ship; g_captainContactEpoch=epoch;
-+			g_steps.push_back({std::chrono::steady_clock::now()+std::chrono::milliseconds(2500),kStepCaptainContact});
-+			REX::INFO("captain 0.5.19: contact route queued ship={:08X} system={:08X} marker={:08X} type={} epoch={}",ship,target.system,target.id,target.bodyType,epoch);
++			g_steps.push_back({std::chrono::steady_clock::now()+PhoneCloseDelay(std::chrono::milliseconds(2500)),kStepCaptainContact});
++			REX::INFO("captain 0.5.20: contact route queued ship={:08X} system={:08X} marker={:08X} type={} epoch={}",ship,target.system,target.id,target.bodyType,epoch);
 +			return {Web::Paragraph("Refreshing the contact, then opening normal travel confirmation.")};
 +		}
 +		if (a_id == "@cc:takeoff-go") {
@@ -7258,8 +8426,8 @@ index 376e2bd..c18026f 100644
 +			Stats::CaptainEndContactCruiseWatch("Cruise monitoring ended for another flight order.");
 +			g_captainTakeoffShip=ship;
 +			g_captainTakeoffEpoch=epoch;
-+			g_steps.push_back({std::chrono::steady_clock::now()+std::chrono::milliseconds(2500),kStepCaptainTakeoff});
-+			REX::INFO("captain 0.5.19: takeoff queued ship={:08X} epoch={}",ship,epoch);
++			g_steps.push_back({std::chrono::steady_clock::now()+PhoneCloseDelay(std::chrono::milliseconds(2500)),kStepCaptainTakeoff});
++			REX::INFO("captain 0.5.20: takeoff queued ship={:08X} epoch={}",ship,epoch);
 +			return {Web::Paragraph("Takeoff request queued.")};
 +		}
 +		if (a_id == "@cc:undock-go") {
@@ -7276,8 +8444,8 @@ index 376e2bd..c18026f 100644
 +			if (const auto stop = StopCaptainFollow("Replaced by undocking"); !stop.empty()) { Stats::HudNotify(stop); return {Web::Paragraph(stop)}; }
 +			Stats::CaptainEndContactCruiseWatch("Cruise monitoring ended for another flight order.");
 +			g_captainUndockShip = ship; g_captainUndockEpoch = epoch;
-+			g_steps.push_back({std::chrono::steady_clock::now() + std::chrono::milliseconds(2500), kStepCaptainUndock});
-+			REX::INFO("captain 0.5.19: instant undock queued ship={:08X} epoch={}", ship, epoch);
++			g_steps.push_back({std::chrono::steady_clock::now() + PhoneCloseDelay(std::chrono::milliseconds(2500)), kStepCaptainUndock});
++			REX::INFO("captain 0.5.20: instant undock queued ship={:08X} epoch={}", ship, epoch);
 +			return {Web::Paragraph("Instant undock queued.")};
 +		}
 +		if (a_id == "@cc:patrol-go") {
@@ -7290,12 +8458,12 @@ index 376e2bd..c18026f 100644
 +			const auto error = Stats::CaptainCheckPatrol(ship, star);
 +			if (!error.empty()) {
 +				g_captainPatrolDetail = error;
-+				REX::INFO("captain 0.5.19: PATROL start refused: {}", error);
++				REX::INFO("captain 0.5.20: PATROL start refused: {}", error);
 +				return {Web::Paragraph(error), Web::Link("Back to patrol", "patrol")};
 +			}
 +			if (!Perform(kBindings[1])) {
 +				g_captainPatrolDetail = "Phone close refused; patrol cancelled.";
-+				REX::INFO("captain 0.5.19: PATROL start refused: {}", g_captainPatrolDetail);
++				REX::INFO("captain 0.5.20: PATROL start refused: {}", g_captainPatrolDetail);
 +				return {Web::Paragraph(g_captainPatrolDetail), Web::Link("Back to patrol", "patrol")};
 +			}
 +			if (!CaptainOrderCurrent(epoch) || save != Stats::CaptainPatrolSaveSerial()) return {Web::Paragraph("Save changed; patrol cancelled.")};
@@ -7305,8 +8473,8 @@ index 376e2bd..c18026f 100644
 +			g_captainPatrolShip = ship; g_captainPatrolStar = star;
 +			g_captainPatrolEpoch = epoch; g_captainPatrolQueuedSave = save;
 +			g_captainPatrolDetail = "Queued";
-+			g_steps.push_back({std::chrono::steady_clock::now() + std::chrono::milliseconds(2500), kStepCaptainPatrol});
-+			REX::INFO("captain 0.5.19: PATROL queued ship={:08X} epoch={} save={}", ship, epoch, save);
++			g_steps.push_back({std::chrono::steady_clock::now() + PhoneCloseDelay(std::chrono::milliseconds(2500)), kStepCaptainPatrol});
++			REX::INFO("captain 0.5.20: PATROL queued ship={:08X} epoch={} save={}", ship, epoch, save);
 +			return {Web::Paragraph("Local patrol queued.")};
 +		}
 +		if (a_id.rfind("@cc:throttle-go:",0)==0) {
@@ -7326,8 +8494,8 @@ index 376e2bd..c18026f 100644
 +			// Throttle changes keep the current Cruise route and arrival monitor.
 +			g_captainThrottleShip=ship; g_captainThrottleStar=star; g_captainThrottlePercent=percent;
 +			g_captainThrottleEpoch=epoch;
-+			g_steps.push_back({std::chrono::steady_clock::now()+std::chrono::milliseconds(2500),kStepCaptainThrottle});
-+			REX::INFO("captain 0.5.19: throttle queued ship={:08X} target={}pct",ship,percent);
++			g_steps.push_back({std::chrono::steady_clock::now()+PhoneCloseDelay(std::chrono::milliseconds(2500)),kStepCaptainThrottle});
++			REX::INFO("captain 0.5.20: throttle queued ship={:08X} target={}pct",ship,percent);
 +			return {Web::Paragraph("Throttle hold queued.")};
 +		}
 +		if (a_id == "@cc:ftl-list") return Stats::CaptainFtlList();
@@ -7382,7 +8550,7 @@ index 376e2bd..c18026f 100644
 +			Stats::CaptainEndContactCruiseWatch("Cruise monitoring ended for another flight order.");
 +			g_captainDest=body; g_captainShip=ship; g_captainOrigin=origin;
 +			g_captainCruiseTry=0; g_captainCourseSent=false;
-+			g_steps.push_back({std::chrono::steady_clock::now()+std::chrono::milliseconds(2500), kStepCaptainCruise});
++			g_steps.push_back({std::chrono::steady_clock::now()+PhoneCloseDelay(std::chrono::milliseconds(2500)), kStepCaptainCruise});
 +			return {Web::Paragraph("Cruise request queued.")};
 +		}
 +		if (a_id == "@cc:jump-sol" || a_id == "@cc:jump-alpha" || a_id.rfind("@cc:jump-to:",0)==0) {
@@ -7398,14 +8566,31 @@ index 376e2bd..c18026f 100644
 +			if (const auto stop = StopCaptainFollow("Replaced by grav jump"); !stop.empty()) { Stats::HudNotify(stop); return {Web::Paragraph(stop)}; }
 +			Stats::CaptainEndContactCruiseWatch("Cruise monitoring ended for another flight order.");
 +			g_captainDest = dest; g_captainShip = ship; g_captainOrigin = origin;
-+			g_steps.push_back({std::chrono::steady_clock::now() + std::chrono::milliseconds(2500), kStepCaptainJump});
++			g_steps.push_back({std::chrono::steady_clock::now() + PhoneCloseDelay(std::chrono::milliseconds(2500)), kStepCaptainJump});
 +			REX::INFO("captain: jump queued after phone close");
 +			return {Web::Paragraph("Jump request queued.")};
 +		}
  		if (a_id == "@ssnn") return Stats::News({});
  		if (a_id.rfind("@ssnnlist:", 0) == 0) return Stats::News(a_id.substr(10));
  		if (a_id.rfind("@ssnn:", 0) == 0) return Stats::NewsStory(std::uint32_t(std::strtoul(a_id.c_str() + 6, nullptr, 16)));
-@@ -833,7 +1516,7 @@ namespace
+@@ -780,7 +1634,7 @@ namespace
+ 			sent[id] = now;
+ 			g_acceptQuest = id;
+ 			Perform(kBindings[1]);
+-			g_steps.push_back({ std::chrono::steady_clock::now() + std::chrono::milliseconds(1500), kStepAcceptMission });
++			g_steps.push_back({ std::chrono::steady_clock::now() + PhoneCloseDelay(std::chrono::milliseconds(1500)), kStepAcceptMission });
+ 			return { Web::Paragraph(Tr("正在接取…收起手机后会弹出确认框。")) };
+ 		}
+ 		if (a_id.rfind("@refresh:", 0) == 0) {
+@@ -824,6 +1678,7 @@ namespace
+ 	{
+ 		Ui::Feedback fb = Ui::Feedback::kNone;
+ 		const auto   act = Ui::Input(a_key, &fb);
++		if (Ui::CaptainHomeNeedsRefresh()) Ui::SetWeb("@cc:home-actions", CaptainHomeActions());
+ 		PlayFeedback(fb);
+ 		switch (act) {
+ 		case Ui::Action::kSettingsChanged:
+@@ -833,7 +1688,7 @@ namespace
  			const auto sel = Ui::SelectedQuest();
  			if (sel.formID) {
  				Quests::SetTracked(sel.formID, !sel.tracked);
@@ -7414,7 +8599,16 @@ index 376e2bd..c18026f 100644
  			}
  			break;
  		}
-@@ -888,10 +1571,83 @@ namespace
+@@ -875,7 +1730,7 @@ namespace
+ 		case Ui::Action::kOpenPhotoMode:
+ 			// put the phone away, then open photo mode once the hand is down
+ 			Perform(kBindings[1]);
+-			g_steps.push_back({ std::chrono::steady_clock::now() + std::chrono::milliseconds(1500), kStepPhotoMode });
++			g_steps.push_back({ std::chrono::steady_clock::now() + PhoneCloseDelay(std::chrono::milliseconds(1500)), kStepPhotoMode });
+ 			break;
+ 		default:
+ 			break;
+@@ -888,10 +1743,78 @@ namespace
  		if (!g_ready.load()) {
  			return;
  		}
@@ -7425,10 +8619,7 @@ index 376e2bd..c18026f 100644
 +			g_acceptQuest = g_acceptWatch = 0;
 +			Quests::ResetForSaveLoad();
 +			Ui::ResetQuests();
-+			g_open = false;
-+			Screen::SetActive(false);
-+			Camera::SetActive(false);
-+			BlockGameInput(false);
++			ResetPhonePresentation();
 +			g_captainSeenLoadEpoch = epoch;
 +		}
 +		if (g_captainLoadingSave.load(std::memory_order_acquire)) return;
@@ -7461,11 +8652,8 @@ index 376e2bd..c18026f 100644
 +			ClearCaptainFlightOrders("main menu");
 +			g_steps.clear();
 +			g_acceptQuest = g_acceptWatch = 0;
-+			if (g_open || g_inputBlocked) {
-+				g_open = false;
-+				Screen::SetActive(false);
-+				Camera::SetActive(false);
-+				BlockGameInput(false);
++			if (g_open || g_inputBlocked || g_holstering) {
++				ResetPhonePresentation();
 +			}
 +			return;
 +		}
@@ -7476,7 +8664,7 @@ index 376e2bd..c18026f 100644
 +		}
 +		Quests::TickCatalogue();
 +		if (const auto result=CaptainContacts::TakeTravelResult(); !result.empty()) {
-+			REX::INFO("captain 0.5.19: contact route result: {}",result);
++			REX::INFO("captain 0.5.20: contact route result: {}",result);
 +			Stats::HudNotify(result);
 +		}
 +		ObserveCaptainPadCruise();
@@ -7487,19 +8675,21 @@ index 376e2bd..c18026f 100644
 +			nextCruiseObservation = now + std::chrono::milliseconds(500);
 +			const auto observation = Stats::CaptainPollContactCruise();
 +			if (observation.changed && !observation.detail.empty()) {
-+				REX::INFO("captain 0.5.19: station Cruise observation finished={}: {}", observation.finished, observation.detail);
++				REX::INFO("captain 0.5.20: station Cruise observation finished={}: {}", observation.finished, observation.detail);
 +				if (observation.finished) Stats::HudNotify(observation.detail);
 +			}
 +		}
  		// a game menu has the controls: keys and buttons are its own (edges are still consumed)
- 		const bool menu = GameMenuOpen();
+-		const bool menu = GameMenuOpen();
++		const bool menu = GameMenuOpen(g_hudOpen);
++		UpdateHudPhone(menu, epoch);
  		// open key (Settings app; default F7) toggles the phone; F8 also puts it away
 -		if (KeyEdge(Ui::OpenKeyVk(Ui::GetSettings().openKey), g_openKeyDown) && g_steps.empty() && !menu) {
 +		if (KeyEdge(Ui::OpenKeyVk(Ui::GetSettings().openKey), g_openKeyDown) && g_steps.empty() && !menu && !CaptainContacts::TravelActive()) {
  			TogglePhone();
  		}
  		if (KeyEdge(kBindings[1].vkey, g_down[1]) && g_open && !menu) {
-@@ -908,7 +1664,7 @@ namespace
+@@ -908,7 +1831,7 @@ namespace
  		}
  		// the gesture only takes the phone out; with the pad, B puts it away (on the home screen). Holding D-pad down to
  		// scroll must not close it.
@@ -7508,7 +8698,7 @@ index 376e2bd..c18026f 100644
  			TogglePhone();
  			g_padNavHold = true;  // the gesture's buttons are still down: no navigation until they are released
  		}
-@@ -918,32 +1674,46 @@ namespace
+@@ -918,32 +1841,46 @@ namespace
  			g_padNavHold = false;
  		}
  
@@ -7519,7 +8709,7 @@ index 376e2bd..c18026f 100644
 +			static bool wasDown = false, eligible = false, longDone = false;
 +			static std::chrono::steady_clock::time_point since{};
 +			const bool down = (GetAsyncKeyState(0x08) & 0x8000) != 0;
-+			const bool canNavigate = g_open && g_steps.empty() && !menu;
++			const bool canNavigate = PhoneCanNavigate(menu);
 +			const auto now = std::chrono::steady_clock::now();
 +			if (!canNavigate) eligible = false;
 +			if (down && !wasDown) { since = now; eligible = canNavigate; longDone = false; }
@@ -7545,7 +8735,7 @@ index 376e2bd..c18026f 100644
 +				{ 0x27, Ui::Key::kRight }, { 0x0D, Ui::Key::kEnter },
  			};
 +			const auto now = std::chrono::steady_clock::now();
-+			const bool enabled = g_open && g_steps.empty() && !menu;
++			const bool enabled = PhoneCanNavigate(menu);
  			for (std::size_t i = 0; i < std::size(nav); ++i) {
 -				if (KeyEdge(nav[i].first, g_navDown[i]) && !menu) {
 +				const bool down = (GetAsyncKeyState(nav[i].first) & 0x8000) != 0;
@@ -7569,11 +8759,11 @@ index 376e2bd..c18026f 100644
 -				}
 -			}
 +		}
-+		if (g_open && g_steps.empty()) {
++		if (PhoneCanNavigate(menu)) {
  			if (!g_padNavHold) {
  				constexpr std::pair<std::uint32_t, Ui::Key> padNav[] = {
  					{ Gamepad::kUp, Ui::Key::kUp }, { Gamepad::kDown, Ui::Key::kDown }, { Gamepad::kLeft, Ui::Key::kLeft },
-@@ -976,10 +1746,6 @@ namespace
+@@ -976,13 +1913,9 @@ namespace
  					Navigate(Ui::Key::kBackHold);
  				}
  			}
@@ -7583,8 +8773,23 @@ index 376e2bd..c18026f 100644
 -			}
  		}
  		const bool cycle = (GetAsyncKeyState(kCycleKey) & 0x8000) != 0;
- 		if (cycle && !g_cycleDown && g_devKeys) {
-@@ -1027,7 +1793,181 @@ namespace
+-		if (cycle && !g_cycleDown && g_devKeys) {
++		if (cycle && !g_cycleDown && g_devKeys && !g_hudOpen) {
+ 			CycleModel();
+ 		}
+ 		g_cycleDown = cycle;
+@@ -992,8 +1925,8 @@ namespace
+ 			Quests::LogBoards("after refresh");
+ 		}
+ 
+-		// the game's quick menu (FavoritesMenu, the D-pad wheel) must not come up over the phone: close it
+-		if (g_open) {
++		// the physical phone suppresses the D-pad wheel. The HUD suspends behind game menus.
++		if (g_open && !g_hudOpen) {
+ 			static auto next = std::chrono::steady_clock::now();
+ 			if (std::chrono::steady_clock::now() >= next) {
+ 				next = std::chrono::steady_clock::now() + std::chrono::milliseconds(50);
+@@ -1027,7 +1960,181 @@ namespace
  		if (!g_steps.empty() && std::chrono::steady_clock::now() >= g_steps.front().at) {
  			const auto b = g_steps.front().binding;
  			g_steps.pop_front();
@@ -7597,12 +8802,12 @@ index 376e2bd..c18026f 100644
 +				const auto error = (!ship || g_open || GameMenuOpen()) ? std::string("Phone or game menu is open; takeoff cancelled.") :
 +				                   !CaptainOrderCurrent(orderEpoch) ? std::string("Save changed; takeoff cancelled.") :
 +				                   Stats::CaptainExecuteTakeoff(ship,orderEpoch,CaptainOrderCurrent);
-+				if (!error.empty()) { REX::INFO("captain 0.5.19: takeoff refused: {}",error); Stats::HudNotify(error); }
++				if (!error.empty()) { REX::INFO("captain 0.5.20: takeoff refused: {}",error); Stats::HudNotify(error); }
 +				else if (CaptainOrderCurrent(orderEpoch)) {
 +					g_captainTakeoffLastDetail.clear();
 +					g_captainTakeoffWatch.Start(ship,orderEpoch,CaptainTakeoff::Clock::now());
 +					Stats::HudNotify("Takeoff requested. Checking ship state...");
-+				} else REX::INFO("captain 0.5.19: TAKEOFF observation not started; save changed during dispatch");
++				} else REX::INFO("captain 0.5.20: TAKEOFF observation not started; save changed during dispatch");
 +			} else if (b == kStepCaptainThrottle) {
 +				const auto ship=g_captainThrottleShip, star=g_captainThrottleStar;
 +				const auto percent=g_captainThrottlePercent;
@@ -7630,7 +8835,7 @@ index 376e2bd..c18026f 100644
 +				const auto error=(!ship || g_open || GameMenuOpen()) ? std::string("Phone or game menu is open; undock cancelled.") :
 +				                 !CaptainOrderCurrent(orderEpoch) ? std::string("Save changed; undock cancelled.") :
 +				                 Stats::CaptainExecuteUndock(ship,orderEpoch,CaptainOrderCurrent);
-+				if (!error.empty()) { REX::INFO("captain 0.5.19: undock refused: {}",error); Stats::HudNotify(error); }
++				if (!error.empty()) { REX::INFO("captain 0.5.20: undock refused: {}",error); Stats::HudNotify(error); }
 +				else if (CaptainOrderCurrent(orderEpoch)) {
 +					g_captainUndockWatch.Start(ship,orderEpoch,CaptainUndock::Clock::now());
 +					Stats::HudNotify("Undock requested. Checking ship state...");
@@ -7640,7 +8845,7 @@ index 376e2bd..c18026f 100644
 +				const auto orderEpoch = g_captainPatrolEpoch, save = g_captainPatrolQueuedSave;
 +				g_captainPatrolShip = g_captainPatrolStar = 0;
 +				g_captainPatrolEpoch = g_captainPatrolQueuedSave = 0;
-+				REX::INFO("captain 0.5.19: PATROL dispatch ship={:08X} star={:08X} epoch={} save={}", ship, star, orderEpoch, save);
++				REX::INFO("captain 0.5.20: PATROL dispatch ship={:08X} star={:08X} epoch={} save={}", ship, star, orderEpoch, save);
 +				std::string error;
 +				if (!ship || !star || g_open || GameMenuOpen()) error = "Phone or game menu is open; patrol cancelled.";
 +				else if (!CaptainOrderCurrent(orderEpoch)) error = "Save changed; patrol cancelled.";
@@ -7658,7 +8863,7 @@ index 376e2bd..c18026f 100644
 +					}
 +				}
 +				if (!error.empty()) {
-+					REX::INFO("captain 0.5.19: PATROL start failed ship={:08X}: {}", ship, error);
++					REX::INFO("captain 0.5.20: PATROL start failed ship={:08X}: {}", ship, error);
 +					StopCaptainPatrol(CaptainPatrol::StopReason::FlightUnavailable, error);
 +					Stats::HudNotify(error);
 +				}
@@ -7674,10 +8879,10 @@ index 376e2bd..c18026f 100644
 +				else if (!CaptainContacts::ContextCurrent(request.target.contextEpoch)) error = "Ship or system changed; vessel command cancelled.";
 +				else error = Stats::CaptainExecuteVesselCommand(request, message);
 +				if (!error.empty()) {
-+					REX::INFO("captain 0.5.19: vessel command refused: {}", error);
++					REX::INFO("captain 0.5.20: vessel command refused: {}", error);
 +					Stats::HudNotify(error);
 +				} else if (CaptainOrderCurrent(orderEpoch)) {
-+					REX::INFO("captain 0.5.19: vessel request submitted target={:08X}: {}", request.target.id, message);
++					REX::INFO("captain 0.5.20: vessel request submitted target={:08X}: {}", request.target.id, message);
 +					Stats::HudNotify(message.empty() ? "Vessel command submitted." : message);
 +				}
 +			} else if (b == kStepCaptainContactCruise) {
@@ -7701,7 +8906,7 @@ index 376e2bd..c18026f 100644
 +				if (result.state == CaptainContactCruise::State::Waiting) {
 +					g_steps.push_back({std::chrono::steady_clock::now() + std::chrono::milliseconds(500), kStepCaptainContactCruise});
 +				} else {
-+					REX::INFO("captain 0.5.19: station Cruise confirmed={}: {}", result.state == CaptainContactCruise::State::Confirmed, result.detail);
++					REX::INFO("captain 0.5.20: station Cruise confirmed={}: {}", result.state == CaptainContactCruise::State::Confirmed, result.detail);
 +					Stats::CaptainRecordContactCruiseResult(g_captainContactCruise, result);
 +					Stats::HudNotify(result.detail);
 +					g_captainContactCruise = {};
@@ -7739,10 +8944,10 @@ index 376e2bd..c18026f 100644
 +					// Same stock show operation as Game.ShowGalaxyStarMapMenu.
 +					// The UI transaction waits for the actual movie, system and fresh marker.
 +					const auto queued=queue->AddMessage(RE::BSFixedString{"GalaxyStarMapMenu"},RE::UI_MESSAGE_TYPE::kShow);
-+					REX::INFO("captain 0.5.19: contact starmap show queued={} marker={:08X} type={}",queued,target.id,target.bodyType);
++					REX::INFO("captain 0.5.20: contact starmap show queued={} marker={:08X} type={}",queued,target.id,target.bodyType);
 +					Stats::HudNotify("Refreshing contact in the starmap. Confirm travel there.");
 +				} else {
-+					REX::INFO("captain 0.5.19: contact travel refused: {}",error);
++					REX::INFO("captain 0.5.20: contact travel refused: {}",error);
 +					Stats::HudNotify(error);
 +				}
 +			} else if (b == kStepCaptainJump) {
@@ -7767,7 +8972,19 @@ index 376e2bd..c18026f 100644
  				OpenPhotoMode();
  			} else if (b == kStepAcceptMission) {
  				if (Quests::AcceptMission(g_acceptQuest)) {
-@@ -1051,11 +1991,15 @@ namespace
+@@ -1043,19 +2150,24 @@ namespace
+ 		// (the second render view, ViewProbe::Tick, is off: it drew characters and ships only partly)
+ 		{
+ 			int        cw = 0, ch = 0;
+-			const bool cameraPage = g_open && Ui::CameraTarget(cw, ch);
+-			CameraHoldTick(g_open, cameraPage);
+-			Tuner::Tick(g_open, g_devKeys, cameraPage);
++			const bool handheld = g_open && !g_hudOpen;
++			const bool cameraPage = handheld && Ui::CameraTarget(cw, ch);
++			CameraHoldTick(handheld, cameraPage);
++			Tuner::Tick(handheld, g_devKeys, cameraPage);
+ 			CameraPageTick(cameraPage);
+ 		}
  
  		// Quests app: refresh every 2 s while its page is open
  		static auto nextQuests = std::chrono::steady_clock::now();
@@ -7787,19 +9004,20 @@ index 376e2bd..c18026f 100644
  		} else if (!Ui::WantsQuests()) {
  			nextQuests = std::chrono::steady_clock::now();
  		}
-@@ -1124,21 +2068,26 @@ namespace
+@@ -1124,21 +2236,27 @@ namespace
  			}
  			for (const auto& id : ids) {
  				auto [it, added] = nextWeb.try_emplace(id, now);
 -				if (!added && now < it->second) continue;
-+				if (!added && now < it->second && !Ui::HasCaptainCommand(id)) continue;
++				const bool freshHome = id == "@cc:home-actions" && Ui::CaptainHomeNeedsRefresh();
++				if (!added && now < it->second && !freshHome && !Ui::HasCaptainCommand(id)) continue;
  				// quest scans every 5 s; an order page keeps its pay token for a while; payments and accepts run once
  				const bool slow = id == "@ssnn" || id.rfind("@ssnnlist:", 0) == 0 || id == "@boards" || id == "@social" || id.rfind("@ssnn:", 0) == 0 ||
  				                  id.rfind("@missions:", 0) == 0 || id.rfind("@mission:", 0) == 0 || id.rfind("@friend:", 0) == 0 ||
  				                  id == "@forum" || id.rfind("@board:", 0) == 0 || id.rfind("@thread:", 0) == 0 || id.rfind("@mail", 0) == 0 ||
  				                  id.rfind("@search:", 0) == 0 || id == "@trending" || id == "@bounty" || id == "@homes";
 -				const bool once = id.rfind("@pay:", 0) == 0 || id.rfind("@accept:", 0) == 0 || id.rfind("@refresh:", 0) == 0 ||
-+				const bool once = (id.rfind("@cc:", 0) == 0 && id != "@cc:cruise-status" && id != "@cc:throttle-status" && id != "@cc:docking-status" && id != "@cc:patrol-status" && id != "@cc:contacts" && id.rfind("@cc:contact:",0)!=0 && id != "@cc:orbit-list" && id != "@cc:orbit-directory" && id.rfind("@cc:orbit-contact:",0)!=0) || id.rfind("@pay:", 0) == 0 || id.rfind("@accept:", 0) == 0 || id.rfind("@refresh:", 0) == 0 ||
++				const bool once = (id.rfind("@cc:", 0) == 0 && id != "@cc:home-actions" && id != "@cc:cruise-status" && id != "@cc:throttle-status" && id != "@cc:docking-status" && id != "@cc:patrol-status" && id != "@cc:contacts" && id.rfind("@cc:contact:",0)!=0 && id != "@cc:orbit-list" && id != "@cc:orbit-directory" && id.rfind("@cc:orbit-contact:",0)!=0) || id.rfind("@pay:", 0) == 0 || id.rfind("@accept:", 0) == 0 || id.rfind("@refresh:", 0) == 0 ||
  				                  id.rfind("@list:", 0) == 0 || id.rfind("@unlist:", 0) == 0 || id.rfind("@paybounty:", 0) == 0;
  				// pages that hand out pay tokens keep them for a while
  				const bool order = id.rfind("@buy:", 0) == 0 || id.rfind("@sellitem:", 0) == 0 || id == "@bounty" || id == "@sell" || id.rfind("@sell:", 0) == 0;
@@ -7817,7 +9035,18 @@ index 376e2bd..c18026f 100644
  
  		// battery: drain once a second (the screen with the shown app, music); warnings at 20 % and 5 %
  		static auto nextBattery = std::chrono::steady_clock::now();
-@@ -1256,6 +2205,7 @@ namespace
+@@ -1246,16 +2364,14 @@ namespace
+ 				// a save load (the clock jumped) drops the phone from the hands: drop our open state and give the
+ 				// controls back, else the blocked controls would outlive the phone
+ 				REX::INFO("phone: game clock jumped while the phone was out (load?); reset to closed");
+-				g_open = false;
+-				Screen::SetActive(false);
+-				Camera::SetActive(false);
+-				BlockGameInput(false);
++				ResetPhonePresentation();
+ 			}
+ 			// battery standby drain over game time as it runs (about 20 game seconds a real second); a jump (sleep,
+ 			// waiting, fast travel, a load) costs nothing
  			if (gameHours >= 0 && hours > gameHours && hours - gameHours < 0.05) Battery::Standby(hours - gameHours, Ui::GetSettings().battery);
  			gameHours = hours;
  			Stats::BankTick(silent);  // SolNet bank ledger
@@ -7825,7 +9054,7 @@ index 376e2bd..c18026f 100644
  			Stats::FeedTick(silent);  // Crewline
  			Stats::MarketTick();      // second-hand market sales
  			if (g_acceptWatch) {
-@@ -1297,9 +2247,12 @@ namespace
+@@ -1297,9 +2413,12 @@ namespace
  		if (!a_msg) {
  			return;
  		}
@@ -7839,7 +9068,7 @@ index 376e2bd..c18026f 100644
  				Tuner::Load();
  				DetectGameLanguage();
  				LoadSettings();
-@@ -1317,7 +2270,7 @@ namespace
+@@ -1317,7 +2436,7 @@ namespace
  
  SFSE_PLUGIN_LOAD(const SFSE::LoadInterface* a_sfse)
  {
@@ -7848,7 +9077,7 @@ index 376e2bd..c18026f 100644
  	REX::INFO("PhoneTest loaded; PerformAction ptr at Starfield.exe+0x{:X}", kPerformActionPtr.offset());
  	Ui::Init([](const char* a_msg) { REX::INFO("{}", a_msg); });
  	Ledger::SetLog([](const char* a_msg) { REX::INFO("{}", a_msg); });
-@@ -1331,6 +2284,8 @@ SFSE_PLUGIN_LOAD(const SFSE::LoadInterface* a_sfse)
+@@ -1331,6 +2450,8 @@ SFSE_PLUGIN_LOAD(const SFSE::LoadInterface* a_sfse)
  	Camera::Install([](const char* a_msg) { REX::INFO("{}", a_msg); });
  	Tuner::Install();
  	Stats::InstallPhotoModeHook();
@@ -7858,7 +9087,7 @@ index 376e2bd..c18026f 100644
  		REX::ERROR("could not register for SFSE messages");
  	}
 diff --git a/plugin/src/quests.cpp b/plugin/src/quests.cpp
-index 529cbcf..9e72522 100644
+index 529cbcf..46e6f2b 100644
 --- a/plugin/src/quests.cpp
 +++ b/plugin/src/quests.cpp
 @@ -12,17 +12,108 @@
@@ -7924,7 +9153,7 @@ index 529cbcf..9e72522 100644
 +			       REL::ID(47496).address() == base + 0x5E3E30 &&
 +			       REL::ID(67657).address() == base + 0xCA6EA0 &&
 +			       REL::ID(36345).address() == base + 0x2D31D0;
-+			if (!match) REX::ERROR("captain 0.5.19: quest runtime layout unavailable; quest reads disabled");
++			if (!match) REX::ERROR("captain 0.5.20: quest runtime layout unavailable; quest reads disabled");
 +			return match;
 +		}();
 +		return supported;
@@ -8116,11 +9345,11 @@ index 529cbcf..9e72522 100644
 +					catch (...) { CaptainQuestIndex::Catalogue failed; failed.rejected = 1; return failed; }
 +				});
 +				g_catalogueState = CatalogueState::kReadingFiles;
-+				REX::INFO("captain 0.5.19: building disk-only quest catalogue; no runtime form-table scan");
++				REX::INFO("captain 0.5.20: building disk-only quest catalogue; no runtime form-table scan");
 +			} catch (...) {
 +				g_catalogueProblem = "Could not start quest indexing. Check PhoneTest.log.";
 +				g_catalogueState = CatalogueState::kReady;
-+				REX::ERROR("captain 0.5.19: could not start quest catalogue worker");
++				REX::ERROR("captain 0.5.20: could not start quest catalogue worker");
 +			}
 +			return;
 +		}
@@ -8129,11 +9358,11 @@ index 529cbcf..9e72522 100644
 +			try {
 +				auto catalogue = g_catalogueFuture.get();
 +				g_questEditorIDs.assign(catalogue.names.begin(), catalogue.names.end());
-+				REX::INFO("captain 0.5.19: quest disk catalogue: {} editor IDs from {} plugin files; {} unreadable/rejected files", g_questEditorIDs.size(), catalogue.files, catalogue.rejected);
++				REX::INFO("captain 0.5.20: quest disk catalogue: {} editor IDs from {} plugin files; {} unreadable/rejected files", g_questEditorIDs.size(), catalogue.files, catalogue.rejected);
 +			} catch (...) {
 +				g_catalogueProblem = "Could not read quest files. Check PhoneTest.log.";
 +				g_catalogueState = CatalogueState::kReady;
-+				REX::ERROR("captain 0.5.19: quest catalogue worker result failed");
++				REX::ERROR("captain 0.5.20: quest catalogue worker result failed");
 +				return;
 +			}
 +			g_catalogueState = CatalogueState::kResolving;
@@ -8147,7 +9376,7 @@ index 529cbcf..9e72522 100644
 +		if (g_resolveCursor == g_questEditorIDs.size()) {
 +			if (g_questIDs.empty()) g_catalogueProblem = "Quest data is unavailable. Check PhoneTest.log.";
 +			g_catalogueState = CatalogueState::kReady;
-+			REX::INFO("captain 0.5.19: quests ready: {} loaded quest IDs resolved through engine lookup; raw form scan remains removed", g_questIDs.size());
++			REX::INFO("captain 0.5.20: quests ready: {} loaded quest IDs resolved through engine lookup; raw form scan remains removed", g_questIDs.size());
 +		}
 +	}
 +
@@ -8424,7 +9653,7 @@ index 4084960..7a716fd 100644
  
  					g_w.alloc[s]->Reset();
 diff --git a/plugin/src/stats.cpp b/plugin/src/stats.cpp
-index 13caedd..0082d1c 100644
+index 13caedd..2a8776a 100644
 --- a/plugin/src/stats.cpp
 +++ b/plugin/src/stats.cpp
 @@ -15,23 +15,53 @@
@@ -8481,7 +9710,7 @@ index 13caedd..0082d1c 100644
  
  namespace
  {
-@@ -753,6 +783,1929 @@ namespace Stats
+@@ -753,6 +783,2020 @@ namespace Stats
  		return out;
  	}
  
@@ -8656,7 +9885,7 @@ index 13caedd..0082d1c 100644
 +			entered.push_back({id, std::move(name)});
 +		}
 +		if (!CaptainHistoryCurrent(&guard) || !captainHistory.SetMembership(guard.context, std::move(entered))) return false;
-+		REX::INFO("captain 0.5.19: HISTORY recovered character={:08X} current={:08X} currentEntered={} entered={} candidates={}",
++		REX::INFO("captain 0.5.20: HISTORY recovered character={:08X} current={:08X} currentEntered={} entered={} candidates={}",
 +			guard.character, std::uint32_t(guard.context), captainHistory.Contains(guard.context, std::uint32_t(guard.context)),
 +			native.entered.size(), candidates.size());
 +		return true;
@@ -9080,11 +10309,11 @@ index 13caedd..0082d1c 100644
 +			const auto* command = CaptainNamedForm("FTL_SeamlessCmd", 0x0A);
 +			float v = -1.0f, c = -1.0f;
 +			if (!CaptainReadAt(version, 0x48, v) || !CaptainReadAt(command, 0x48, c) || v != 11.0f || !std::isfinite(c)) {
-+				if (diagnostics) REX::INFO("captain 0.5.19: FTL guard version={} cmd={}", v, c);
++				if (diagnostics) REX::INFO("captain 0.5.20: FTL guard version={} cmd={}", v, c);
 +				return "Cruise blocked: FTL idle state unavailable.";
 +			}
 +			const auto permission = CaptainFTLGuard::Check(v, c, operation);
-+			if (diagnostics) REX::INFO("captain 0.5.19: FTL guard operation={} version={} cmd={} permission={}",
++			if (diagnostics) REX::INFO("captain 0.5.20: FTL guard operation={} version={} cmd={} permission={}",
 +				operation == CaptainFTLGuard::Operation::Power ? "power" : "flight", v, c, int(permission));
 +			if (permission == CaptainFTLGuard::Permission::Unavailable) return "Cruise blocked: FTL state unavailable.";
 +			if (permission == CaptainFTLGuard::Permission::Blocked) return "Cruise blocked: FTL bridge command = " + std::to_string(c);
@@ -9113,7 +10342,7 @@ index 13caedd..0082d1c 100644
 +		float initiated = -99.0f, calculating = -99.0f;
 +		const bool initOk = CaptainNativeGravValue(ship, init, initiated);
 +		const bool calcOk = calc && CaptainNativeGravValue(ship, calc, calculating);
-+		if (diagnostics) REX::INFO("captain 0.5.19: grav state ship={:08X} initiated={} calculation={} valid={}/{}", FormID(ship), initiated, calculating, initOk, calcOk);
++		if (diagnostics) REX::INFO("captain 0.5.20: grav state ship={:08X} initiated={} calculation={} valid={}/{}", FormID(ship), initiated, calculating, initOk, calcOk);
 +		if (!initOk) return "Cruise blocked: native grav initiated read unavailable.";
 +		if (initiated != 0.0f && initiated != -1.0f) return "Cruise blocked: grav initiated value = " + std::to_string(initiated);
 +		// Calculation is an optional diagnostic. Its raw value includes modifiers
@@ -9121,7 +10350,7 @@ index 13caedd..0082d1c 100644
 +		// unavailable calculation never substitutes for the native predicate.
 +		// The predicate also catches the animation interval when both AVs reset.
 +		const auto native = CaptainNativeGravState(ship, init);
-+		if (diagnostics) REX::INFO("captain 0.5.19: native grav state ship={:08X} available={} active={}",
++		if (diagnostics) REX::INFO("captain 0.5.20: native grav state ship={:08X} available={} active={}",
 +			FormID(ship), native != CaptainGravState::State::Unavailable, native == CaptainGravState::State::Active);
 +		if (native == CaptainGravState::State::Unavailable) return "Cruise blocked: native grav state unavailable.";
 +		if (native == CaptainGravState::State::Active) return "Cruise blocked: grav jump is in progress.";
@@ -9184,9 +10413,9 @@ index 13caedd..0082d1c 100644
 +		if (command.empty()) return "Takeoff: ship identity unavailable.";
 +		// Documented ship native through console CF; the user verified this route
 +		// aboard the landed home ship. CF does not return an acceptance/result value.
-+		REX::INFO("captain 0.5.19: TAKEOFF dispatch {}", command);
++		REX::INFO("captain 0.5.20: TAKEOFF dispatch {}", command);
 +		Console(command);
-+		REX::INFO("captain 0.5.19: TAKEOFF dispatched once; awaiting observed space state");
++		REX::INFO("captain 0.5.20: TAKEOFF dispatched once; awaiting observed space state");
 +		return {};
 +	}
 +	CaptainTakeoff::Observation CaptainObserveTakeoff(std::uint32_t expectedShip, std::string& detail)
@@ -9258,7 +10487,7 @@ index 13caedd..0082d1c 100644
 +		if (captainHistory.Dirty() && (changed || now >= captainHistoryNextWrite) && CaptainHistoryCurrent(&guard)) {
 +			captainHistoryWriteFailed = !captainHistory.Flush();
 +			captainHistoryNextWrite = now + std::chrono::seconds(10);
-+			REX::INFO("captain 0.5.19: HISTORY recent current={:08X} changed={} persisted={}", star, changed, !captainHistoryWriteFailed);
++			REX::INFO("captain 0.5.20: HISTORY recent current={:08X} changed={} persisted={}", star, changed, !captainHistoryWriteFailed);
 +		}
 +	}
 +	static bool CaptainFlightBindings()
@@ -9463,7 +10692,7 @@ index 13caedd..0082d1c 100644
 +			captainFollowMessage = error;
 +			captainFollowLastOutcome = error.empty() ? "Autopilot stopped." : error;
 +			const auto& t = captainFollowOrder.telemetry;
-+			REX::INFO("captain 0.5.19: FOLLOW ended target={:08X} name={} cells={:08X}/{:08X} attached={} flags={:08X}: {}",
++			REX::INFO("captain 0.5.20: FOLLOW ended target={:08X} name={} cells={:08X}/{:08X} attached={} flags={:08X}: {}",
 +				priorTarget, captainFollowTargetName, t.homeCellID, t.targetCellID, t.targetAttachState,
 +				t.targetReferenceFlags, captainFollowLastOutcome);
 +			if (!captainFollowOrder.active && !captainFollowOrder.cleanupPending) captainFollowSave = 0;
@@ -9481,7 +10710,7 @@ index 13caedd..0082d1c 100644
 +			lastTarget = captainFollowOrder.target.id;
 +			lastState = captainFollowOrder.state;
 +			const auto& t = captainFollowOrder.telemetry;
-+			REX::INFO("captain 0.5.19: FOLLOW target={:08X} name={} state={} distance={}m shipSpeed={}m/s targetSpeed={}m/s closing={}m/s motionValid={} path={} request={} refreshes={} pauses={} cells={:08X}/{:08X} targetReady={} attachment={}",
++			REX::INFO("captain 0.5.20: FOLLOW target={:08X} name={} state={} distance={}m shipSpeed={}m/s targetSpeed={}m/s closing={}m/s motionValid={} path={} request={} refreshes={} pauses={} cells={:08X}/{:08X} targetReady={} attachment={}",
 +				lastTarget, captainFollowTargetName, static_cast<int>(lastState), captainFollowOrder.distanceMeters,
 +				t.shipSpeedMetersPerSecond, t.targetSpeedMetersPerSecond, t.closingMetersPerSecond,
 +				t.motionValid, static_cast<int>(t.path), captainFollowOrder.requestID, captainFollowOrder.goalRefreshes,
@@ -9672,7 +10901,7 @@ index 13caedd..0082d1c 100644
 +	{
 +		const bool ready = CaptainFlightBindings() &&
 +			CaptainCruiseThrottle::Install(CaptainBase(), CaptainCruiseThrottleCurrent);
-+		REX::INFO("captain 0.5.19: native Cruise throttle input support ready={}", ready);
++		REX::INFO("captain 0.5.20: native Cruise throttle input support ready={}", ready);
 +	}
 +	std::string CaptainCheckContactTravel(const std::string& command, std::uint32_t& shipId,
 +	                                     CaptainContacts::TravelTarget& target)
@@ -9778,7 +11007,7 @@ index 13caedd..0082d1c 100644
 +		if (!stillCurrent || !stillCurrent(epoch)) return "Undock: save changed; order cancelled.";
 +		const auto command = CaptainUndock::Command(ship);
 +		if (command.empty()) return "Undock: ship identity unavailable.";
-+		REX::INFO("captain 0.5.19: UNDOCK dispatch once {}", command);
++		REX::INFO("captain 0.5.20: UNDOCK dispatch once {}", command);
 +		Console(command);
 +		return {};
 +	}
@@ -9786,6 +11015,97 @@ index 13caedd..0082d1c 100644
 +	{
 +		const auto state = CaptainReadDockingState();
 +		return {Web::Pair("Docking", !state.available ? "Board your ship in space" : state.docked ? "Docked" : "Undocked")};
++	}
++	struct CaptainHomeShipSnapshot
++	{
++		std::uint64_t context = 0, save = 0;
++		std::uint32_t ship = 0;
++		std::uintptr_t address = 0;
++		bool available = false, landed = false, docked = false, inSpace = false, cruising = false;
++	};
++	static CaptainHomeShipSnapshot CaptainReadHomeShip()
++	{
++		CaptainHomeShipSnapshot result;
++		const auto context = CaptainContacts::ContextVersion();
++		const auto save = CaptainPatrolSaveSerial();
++		const auto current = [&] {
++			return CaptainContacts::ContextCurrent(context) && !CaptainPatrolSaving() &&
++			       save == CaptainPatrolSaveSerial();
++		};
++		if (!current() || !CaptainFlightBindings() || REL::ID(63482).address() != CaptainBase() + 0xB58D50 ||
++		    !CaptainTransitionAndFTLGuard(false).empty() || !current()) return result;
++		auto* player = Player();
++		const void* playerCell = nullptr;
++		if (!player || !CaptainReadAt(player, 0xB0, playerCell) || !playerCell || !current()) return result;
++		HomeShip home;
++		if (!current() || !home.ref) return result;
++		using AboardFn = void* (*)(void*, bool);
++		if (reinterpret_cast<AboardFn>(kGetSpaceship.address())(player, true) != home.ref || !current()) return result;
++		std::uint8_t type = 0;
++		const void* shipCell = nullptr;
++		if (!CaptainReadAt(home.ref, 0x2E, type) || type != 0x4A ||
++		    !CaptainReadAt(home.ref, 0xB0, shipCell) || !shipCell || !current()) return result;
++		const bool landed = reinterpret_cast<bool (*)(void*)>(REL::ID(119909).address())(home.ref);
++		if (!current()) return result;
++		const bool docked = reinterpret_cast<bool (*)(void*)>(REL::ID(120230).address())(home.ref);
++		if (!current()) return result;
++		const bool inSpace = reinterpret_cast<bool (*)(void*, bool)>(REL::ID(63482).address())(home.ref, false);
++		if (!current()) return result;
++		const auto* galaxy = RE::TESForm::LookupByID(0x00018343);
++		if (!current() || !galaxy || (landed && (docked || inSpace || shipCell == galaxy)) ||
++		    (!landed && (!inSpace || shipCell != galaxy))) return result;
++		const bool cruising = inSpace && reinterpret_cast<bool (*)()>(REL::ID(1016812).address())();
++		if (!current()) return result;
++		// Keep the reference only for this read, and fence each native boundary.
++		// A changed home/aboard reference or player cell discards the whole menu
++		// snapshot instead of mixing old and new state after a transition.
++		HomeShip latestHome;
++		const void* latestPlayerCell = nullptr;
++		if (!current() || latestHome.ref != home.ref || Player() != player ||
++		    !CaptainReadAt(player, 0xB0, latestPlayerCell) || latestPlayerCell != playerCell || !current() ||
++		    reinterpret_cast<AboardFn>(kGetSpaceship.address())(player, true) != home.ref || !current()) return result;
++		result.ship = FormID(home.ref);
++		if (!result.ship || !current()) return {};
++		result.context = context; result.save = save;
++		result.address = reinterpret_cast<std::uintptr_t>(home.ref);
++		result.available = true; result.landed = landed; result.docked = docked;
++		result.inSpace = inSpace; result.cruising = cruising;
++		return result;
++	}
++	std::vector<Web::Block> CaptainHomeActions(bool patrolActive, bool throttleActive)
++	{
++		const auto ship = CaptainReadHomeShip();
++		std::vector<Web::Block> out;
++		{
++			std::lock_guard lock(captainFollowMutex);
++			const auto& order = captainFollowOrder;
++			const bool sameOrder = ship.available && order.epoch == ship.context && captainFollowSave == ship.save &&
++			                       order.shipID == ship.ship && order.shipAddress == ship.address &&
++			                       CaptainContacts::ContextCurrent(ship.context) && !CaptainPatrolSaving() &&
++			                       ship.save == CaptainPatrolSaveSerial();
++			if (sameOrder && order.active && !order.cleanupPending) {
++				const bool docking = order.mode == CaptainVesselActions::FollowMode::ApproachDock;
++				out.push_back(Web::Link(docking ? "Stop docking approach" : "Stop following", "@cc:vessel-follow-stop",
++					docking ? "Cancel the current docking approach" : "Release the current Follow order"));
++			} else if (sameOrder && order.cleanupPending) {
++				out.push_back(Web::Link("Release autopilot", "@cc:vessel-follow-stop", "Retry the pending order cleanup"));
++			}
++		}
++		if (patrolActive) out.push_back(Web::Link("Stop patrol", "@cc:patrol-stop", "Cancel the current circular route"));
++		if (throttleActive) out.push_back(Web::Link("Release throttle hold", "@cc:throttle-release", "Return speed control to the ship"));
++		out.push_back(Web::Link("Quests", "@cc:quests", "Objectives and tracking"));
++		if (ship.available && ship.landed)
++			out.push_back(Web::Link("Take off", "takeoff", "Launch the home ship"));
++		if (ship.available && ship.docked)
++			out.push_back(Web::Link("Undock", "undock", "Release docking"));
++		if (patrolActive || (ship.available && ship.inSpace && !ship.docked && !ship.cruising))
++			out.push_back(Web::Link("Patrol", "patrol", patrolActive ? "Current route and last result" : "Fly a wide circle"));
++		out.push_back(Web::Link("Grav jump", "ftl", "Recently visited and recovered systems"));
++		out.push_back(Web::Link("Cruise", "cruise", "Current-system travel"));
++		out.push_back(Web::Link("System map", "@cc:system-map", "Planets and contacts"));
++		out.push_back(Web::Link("Radar", "@cc:orbit-list", "Live ships and stations"));
++		out.push_back(Web::Link("Engineering", "@cc:power-read", "Power and throttle"));
++		return out;
 +	}
 +
 +	// Game tasks and synchronous save cleanup share one owner. These fields
@@ -9876,7 +11196,7 @@ index 13caedd..0082d1c 100644
 +			if (CaptainFollowActive()) {
 +				bool released = false;
 +				const auto detail = CaptainStopFollow(false, &released, "Autopilot stopped for saving. Start it again when ready.");
-+				REX::INFO("captain 0.5.19: follow cleanup before serialization confirmed={}; {}", released, detail);
++				REX::INFO("captain 0.5.20: follow cleanup before serialization confirmed={}; {}", released, detail);
 +			}
 +		} catch (...) {
 +			// Follow failure must not skip the existing private-marker cleanup.
@@ -9886,7 +11206,7 @@ index 13caedd..0082d1c 100644
 +			std::lock_guard lock(captainPatrolMutex);
 +			const bool hadMarkers = captainPatrolMarkers.anchor || captainPatrolMarkers.waypoint;
 +			const auto detail = CaptainEndPatrolLocked(true);
-+			if (hadMarkers) REX::INFO("captain 0.5.19: PATROL cancelled before serialization; {}", detail.empty() ? "owned markers removed" : detail);
++			if (hadMarkers) REX::INFO("captain 0.5.20: PATROL cancelled before serialization; {}", detail.empty() ? "owned markers removed" : detail);
 +		} catch (...) {
 +			// Optional patrol bookkeeping must never suppress the player's save.
 +			captainPatrolSaveHookReady.store(false, std::memory_order_release);
@@ -9903,7 +11223,7 @@ index 13caedd..0082d1c 100644
 +		constexpr std::array<std::uint8_t, 5> original{0xE8, 0xCE, 0x01, 0x00, 0x00};
 +		if (!CaptainRuntime() || REL::ID(98623).address() != base + 0x183C830 ||
 +		    !CaptainRead(reinterpret_cast<const void*>(base + 0x183C65D), bytes) || bytes != original) {
-+			REX::WARN("captain 0.5.19: patrol unavailable; pre-save call is unsupported or already modified");
++			REX::WARN("captain 0.5.20: patrol unavailable; pre-save call is unsupported or already modified");
 +			return;
 +		}
 +		captainOriginalSave = reinterpret_cast<CaptainSaveFn>(base + 0x183C830);
@@ -9913,7 +11233,7 @@ index 13caedd..0082d1c 100644
 +			CaptainRead(reinterpret_cast<const void*>(base + 0x183C65D), captainPatrolSaveHookBytes) &&
 +			captainPatrolSaveHookBytes[0] == 0xE8 && captainPatrolSaveHookBytes != original;
 +		captainPatrolSaveHookReady.store(installed, std::memory_order_release);
-+		REX::INFO("captain 0.5.19: patrol pre-save cleanup hook ready={}", installed);
++		REX::INFO("captain 0.5.20: patrol pre-save cleanup hook ready={}", installed);
 +	}
 +	std::string CaptainCheckPatrol(std::uint32_t& shipId, std::uint32_t& star)
 +	{
@@ -10082,7 +11402,7 @@ index 13caedd..0082d1c 100644
 +				}
 +			}
 +		}
-+		REX::INFO("captain 0.5.19: power request expectedShip={:08X} component={} before={} delta={} result={}", expectedShip, name, before, delta, message);
++		REX::INFO("captain 0.5.20: power request expectedShip={:08X} component={} before={} delta={} result={}", expectedShip, name, before, delta, message);
 +		if (!stillCurrent(epoch)) return {Web::Paragraph("Power data changed; reopen Engineering.")};
 +		auto out = CaptainPowerStatus();
 +		out.push_back(Web::Note(message));
@@ -10127,7 +11447,7 @@ index 13caedd..0082d1c 100644
 +		auto* ship = CaptainAboard();
 +		const auto idleError = CaptainIdleError(ship);
 +		if (!idleError.empty()) {
-+			REX::INFO("captain 0.5.19: cruise gate ship={:08X} body={:08X} reason={}", ship ? FormID(ship) : 0u, body, idleError);
++			REX::INFO("captain 0.5.20: cruise gate ship={:08X} body={:08X} reason={}", ship ? FormID(ship) : 0u, body, idleError);
 +			return idleError;
 +		}
 +		shipId = FormID(ship); origin = CaptainStar(ship);
@@ -10181,7 +11501,7 @@ index 13caedd..0082d1c 100644
 +					if (!CaptainRead(reinterpret_cast<const void*>(CaptainCourseAddress()), cleared) || cleared) {
 +						error = "The previous Cruise course could not be cleared. Cruise was not started."; return -1;
 +					}
-+					REX::INFO("captain 0.5.19: CRUISE cleared inherited course {:08X} before starting {:08X}", inherited, body);
++					REX::INFO("captain 0.5.20: CRUISE cleared inherited course {:08X} before starting {:08X}", inherited, body);
 +				}
 +				error = CaptainCheckCruise(body, shipId, origin);
 +				if (!error.empty()) return -1;
@@ -10217,23 +11537,23 @@ index 13caedd..0082d1c 100644
 +	}
 +	std::vector<Web::Block> CaptainCruiseList(bool systemMap)
 +	{
-+		REX::INFO("captain 0.5.19: indexed local discovery begin map={}", systemMap);
++		REX::INFO("captain 0.5.20: indexed local discovery begin map={}", systemMap);
 +		auto* ship = CaptainAboard();
-+		REX::INFO("captain 0.5.19: aboard={}", ship != nullptr);
++		REX::INFO("captain 0.5.20: aboard={}", ship != nullptr);
 +		if (!ship) return {Web::Paragraph("Board your home ship in space."), Web::Link("Back to cruise", "cruise")};
 +		std::uint32_t currentBody=0;
 +		using BodyFn = std::uint32_t* (*)(std::uint32_t*, void*);
-+		REX::INFO("captain 0.5.19: resolving ship body");
++		REX::INFO("captain 0.5.20: resolving ship body");
 +		reinterpret_cast<BodyFn>(REL::ID(1015263).address())(&currentBody,ship);
-+		REX::INFO("captain 0.5.19: ship body={:08X}",currentBody);
++		REX::INFO("captain 0.5.20: ship body={:08X}",currentBody);
 +		const auto star = CaptainStarOf(currentBody);
-+		REX::INFO("captain 0.5.19: ship star={:08X}", star);
++		REX::INFO("captain 0.5.20: ship star={:08X}", star);
 +		if (!star || !CaptainValidStar(star)) return {Web::Paragraph("Current system unavailable."), Web::Link("Back to cruise", "cruise")};
 +		// Avoid scanning the live TESForm hash table, or resolving every planet through
 +		// native galaxy functions while a system transition may still be settling.
 +		const auto& index = CaptainBodyIndex();
 +		const auto& stars = CaptainStarIndex();
-+		REX::INFO("captain 0.5.19: master index bodies={} stars={}", index.size(), stars.size());
++		REX::INFO("captain 0.5.20: master index bodies={} stars={}", index.size(), stars.size());
 +		const auto it = stars.find(star);
 +		std::uint32_t numeric = 0;
 +		if (star == 0x5E5CBu) numeric = 0; // Sol: observed numeric system ID
@@ -10249,7 +11569,7 @@ index 13caedd..0082d1c 100644
 +			bodies.emplace_back(CaptainFormName(id),id);
 +		}
 +		std::sort(bodies.begin(), bodies.end());
-+		REX::INFO("captain 0.5.19: indexed list star={:08X} numeric={:08X} matched={}", star, numeric, bodies.size());
++		REX::INFO("captain 0.5.20: indexed list star={:08X} numeric={:08X} matched={}", star, numeric, bodies.size());
 +		std::vector<Web::Block> out{Web::Pair("Current system", CaptainFormName(star)), Web::Heading("Planets and moons")};
 +		const CaptainOrbits::Index* orbits = systemMap ? &index : nullptr;
 +		if (systemMap) {
@@ -10259,7 +11579,7 @@ index 13caedd..0082d1c 100644
 +				char hex[16]; std::snprintf(hex,sizeof(hex),"%08X",currentBody);
 +				out.push_back(Web::Pair("Current body target",std::string("@cc:cruise-go:")+hex));
 +			}
-+			REX::INFO("captain 0.5.19: current body candidate={:08X}",currentBody);
++			REX::INFO("captain 0.5.20: current body candidate={:08X}",currentBody);
 +		}
 +		for (const auto& [name, id] : bodies) {
 +			char hex[16]; std::snprintf(hex,sizeof(hex),"%08X",id);
@@ -10377,7 +11697,7 @@ index 13caedd..0082d1c 100644
 +		if (!status || status() != 3 || !GetModuleHandleW(L"FTLSeamless.dll")) return "FTL and RemoteGravJump automatic mode must be active.";
 +		const auto idleError = CaptainIdleError(ship);
 +		if (!idleError.empty()) {
-+			REX::INFO("captain 0.5.19: jump gate ship={:08X} reason={}", shipId, idleError);
++			REX::INFO("captain 0.5.20: jump gate ship={:08X} reason={}", shipId, idleError);
 +			return idleError;
 +		}
 +		if (reinterpret_cast<bool (*)()>(REL::ID(1016812).address())()) return "Disengage cruise first.";
@@ -10412,7 +11732,7 @@ index 13caedd..0082d1c 100644
  
  	void Console(const std::string& a_line)
 diff --git a/plugin/src/stats.h b/plugin/src/stats.h
-index 419b596..cd40fda 100644
+index 419b596..32fed1b 100644
 --- a/plugin/src/stats.h
 +++ b/plugin/src/stats.h
 @@ -5,12 +5,19 @@
@@ -10435,7 +11755,7 @@ index 419b596..cd40fda 100644
  // Player, home ship and location data for the Character / Ship / Star map apps, read through the game's own
  // Papyrus native implementations (their VM arguments are unused, so they are called directly). Game thread only.
  namespace Stats
-@@ -18,6 +25,81 @@ namespace Stats
+@@ -18,6 +25,84 @@ namespace Stats
  	std::vector<Ui::InfoRow> Character();
  	std::vector<Ui::InfoRow> Ship();
  	std::vector<Ui::InfoRow> Location();
@@ -10458,6 +11778,9 @@ index 419b596..cd40fda 100644
 +	std::string CaptainCheckUndock(std::uint32_t& shipId);
 +	std::string CaptainExecuteUndock(std::uint32_t expectedShip, std::uint64_t epoch, bool (*stillCurrent)(std::uint64_t));
 +	std::vector<Web::Block> CaptainDockingStatus();
++	// Contextual home links. Caller supplies its current/queued order state;
++	// these visibility hints never replace the command's final preflight.
++	std::vector<Web::Block> CaptainHomeActions(bool patrolActive, bool throttleActive);
 +	// Patrol markers and native paths are private to the current load session.
 +	// Every save cancels them synchronously before the game's serializer runs.
 +	void InstallCaptainPatrolSaveHook();
@@ -10518,7 +11841,7 @@ index 419b596..cd40fda 100644
  	// player level (0 if the player is not ready); used for the level-up message
  	int PlayerLevel();
 diff --git a/plugin/src/ui.cpp b/plugin/src/ui.cpp
-index f845d6b..c2775d5 100644
+index f845d6b..0d917c7 100644
 --- a/plugin/src/ui.cpp
 +++ b/plugin/src/ui.cpp
 @@ -13,6 +13,9 @@
@@ -10865,7 +12188,7 @@ index f845d6b..c2775d5 100644
  		const float H = float(c.h);
  		const int   pad = Pad(c);
  		const float nameF = std::max(15.0f, H * 0.05f);
-@@ -2436,6 +2547,12 @@ namespace
+@@ -2436,6 +2547,35 @@ namespace
  		return it == pages.end() ? nullptr : &it->second;
  	}
  
@@ -10875,10 +12198,33 @@ index f845d6b..c2775d5 100644
 +		return loc.site >= 0 && loc.site < int(sites.size()) && sites[std::size_t(loc.site)].id == "captainnav";
 +	}
 +
++	bool CaptainHome(const WebLoc& loc)
++	{
++		return CaptainLocal(loc) && loc.page == Web::Sites()[std::size_t(loc.site)].home;
++	}
++
++	void CaptainRefreshHome()
++	{
++		if (!CaptainHome(g_webCur)) return;
++		// Returning to the command menu is a fresh ship-state read, even when
++		// browser history retained a focused launch or stop action from earlier.
++		g_webLive.erase("@cc:home-actions");
++		++g_captainContentRevision;
++		g_webCur.sel = -1;
++		g_webCur.scroll = 0;
++		g_webCur.powerFocus.clear();
++		g_webCur.commandFocus.clear();
++		g_webCur.commandScrollDirection = 0;
++		g_webCur.captainInitialFocus = true;
++		g_webDrawnKey.clear();
++		g_webLinks.clear();
++		g_sel.page = -1;
++	}
++
  	// link target -> location: "page", "site:page", "site:" (home), "@live[:arg]" (same site)
  	bool WebResolve(const WebLoc& a_from, const std::string& a_target, WebLoc& a_to)
  	{
-@@ -2853,7 +2970,7 @@ namespace
+@@ -2853,7 +2993,7 @@ namespace
  		const auto& sites = Web::Sites();
  		if (a_loc.site < 0 || a_loc.site >= int(sites.size()) || Web::Ads().empty()) return false;
  		const auto& id = sites[std::size_t(a_loc.site)].id;
@@ -10887,7 +12233,7 @@ index f845d6b..c2775d5 100644
  		for (const char* p : { "@pay:", "@buy:", "@sellitem:", "@list:", "@unlist:", "@paybounty:", "@accept:", "@refresh:" }) {
  			if (a_loc.page.rfind(p, 0) == 0) return false;
  		}
-@@ -3001,17 +3118,793 @@ namespace
+@@ -3001,17 +3141,798 @@ namespace
  		}
  	}
  
@@ -11560,8 +12906,13 @@ index f845d6b..c2775d5 100644
 +			if (!cur.commandFocus.empty() && cur.commandScrollDirection == 0) {
 +				const auto found = std::find_if(g_webLinks.begin(), g_webLinks.end(), [&](const auto& link) { return link.target == cur.commandFocus; });
 +				if (found != g_webLinks.end()) cur.sel = int(found - g_webLinks.begin());
++				else if (CaptainHome(cur) && !cur.captainInitialFocus) cur.sel = -1;
 +			}
-+			if (cur.captainInitialFocus || (cur.sel < 0 && cur.commandScrollDirection == 0)) cur.sel = g_webLinks.empty() ? -1 : 0;
++			// A live home action can disappear as the ship changes state. Leave
++			// its old identity unfocused until an arrow selects a current action;
++			// an Enter arriving before the repaint must not activate its replacement.
++			if (cur.captainInitialFocus || (cur.sel < 0 && cur.commandScrollDirection == 0 &&
++				(!CaptainHome(cur) || cur.commandFocus.empty()))) cur.sel = g_webLinks.empty() ? -1 : 0;
 +			else if (cur.sel >= int(g_webLinks.size())) cur.sel = int(g_webLinks.size()) - 1;
 +			cur.captainInitialFocus = false;
 +			CaptainRevealFocus();
@@ -11683,7 +13034,7 @@ index f845d6b..c2775d5 100644
  		                                Prompts(c, { { "→", fav ? Tr("取消收藏") : Tr("收藏") }, { "Enter", Tr("打开") }, { Tr("退格"), Tr("返回") } });
  		const float tf = std::max(18.0f, H * 0.062f);
  		int         y = Header(c, a_y, Fit(WebTitle(cur), tf, c.w - 2 * pad - int(tf * 1.2f)).c_str());
-@@ -3022,18 +3915,18 @@ namespace
+@@ -3022,18 +3943,18 @@ namespace
  				if (ch == ':') ch = '/';
  			}
  		}
@@ -11705,7 +13056,7 @@ index f845d6b..c2775d5 100644
  			if (HasIcon(0xE871)) Icon(c, c.w / 2, top + int(H * 0.12f), 0xE871, H * 0.08f, kDim);
  			TextCentered(c, c.w / 2, top + int(H * 0.2f), Tr("无法连接到星网"), std::max(16.0f, H * 0.05f), kText);
  			int ly = top + int(H * 0.28f);
-@@ -3048,10 +3941,10 @@ namespace
+@@ -3048,10 +3969,10 @@ namespace
  		auto addLive = [&](const std::string& a_id) {
  			const auto it = g_webLive.find(a_id);
  			if (it == g_webLive.end()) {
@@ -11718,7 +13069,7 @@ index f845d6b..c2775d5 100644
  			blocks.insert(blocks.end(), it->second.begin(), it->second.end());
  		};
  		if (!cur.page.empty() && cur.page[0] == '@') {
-@@ -3065,6 +3958,7 @@ namespace
+@@ -3065,6 +3986,7 @@ namespace
  			blocks.push_back(Web::Heading("404"));
  			blocks.push_back(Web::Paragraph(Tr("页面不存在。")));
  		}
@@ -11726,7 +13077,7 @@ index f845d6b..c2775d5 100644
  		// one sponsored link per page, at the end
  		if (ShowsAds(cur) && blocks.size() >= 2) {
  			const auto& ad = Web::Ads()[AdFor(key)];
-@@ -3102,6 +3996,20 @@ namespace
+@@ -3102,6 +4024,20 @@ namespace
  				it.h = int(f * 1.5f) + int(f * 1.3f) * int(it.sub.size()) + (b.fraction >= 0 ? barH + int(f * 0.4f) : 0) + int(f * 0.35f);
  				break;
  			}
@@ -11747,7 +13098,7 @@ index f845d6b..c2775d5 100644
  			case Web::Kind::kLink:
  			case Web::Kind::kAd: {
  				it.link = int(g_webLinks.size());
-@@ -3157,6 +4065,24 @@ namespace
+@@ -3157,6 +4093,24 @@ namespace
  		const int maxScroll = std::max(0, cy - g_webViewH);
  		cur.scroll = std::clamp(cur.scroll, 0, maxScroll);
  		if (cur.sel >= int(g_webLinks.size())) cur.sel = -1;
@@ -11772,7 +13123,7 @@ index f845d6b..c2775d5 100644
  		// selection box over the selected link
  		FRect box{ -1, -1, 0, 0 };
  		if (cur.sel >= 0) {
-@@ -3170,7 +4096,7 @@ namespace
+@@ -3170,7 +4124,7 @@ namespace
  		const int saveY0 = c.clipY0, saveY1 = c.clipY1;
  		c.clipY0 = top;
  		c.clipY1 = limit;
@@ -11781,7 +13132,7 @@ index f845d6b..c2775d5 100644
  			Rect(c, int(std::lround(box.x)), int(std::lround(box.y)), int(std::lround(box.w)), int(std::lround(box.h)), kSelBg);
  		}
  		for (std::size_t i = 0; i < items.size(); ++i) {
-@@ -3223,6 +4149,50 @@ namespace
+@@ -3223,6 +4177,50 @@ namespace
  				Rect(c, pad, iy + it.h - int(f * 0.2f), c.w - 2 * pad, 1, kLine, 0.5f);
  				break;
  			}
@@ -11832,7 +13183,7 @@ index f845d6b..c2775d5 100644
  			case Web::Kind::kLink:
  			case Web::Kind::kAd: {
  				const auto& l = g_webLinks[std::size_t(it.link)];
-@@ -3613,6 +4583,9 @@ namespace Ui
+@@ -3613,6 +4611,9 @@ namespace Ui
  	bool Init(LogFn a_log)
  	{
  		g_log = a_log;
@@ -11842,7 +13193,7 @@ index f845d6b..c2775d5 100644
  		g_fontOk = LoadFont();
  		return g_fontOk;
  	}
-@@ -3641,6 +4614,7 @@ namespace Ui
+@@ -3641,6 +4642,7 @@ namespace Ui
  		std::lock_guard lk(g_lock);
  		auto&           st = g_state;
  		const int       before = st.page;
@@ -11850,7 +13201,7 @@ index f845d6b..c2775d5 100644
  		const int       n = int(std::size(kApps));
  		const int       cols = 4;
  		Action          act = Action::kNone;
-@@ -3650,11 +4624,11 @@ namespace Ui
+@@ -3650,11 +4652,11 @@ namespace Ui
  			st.openedApp = kAppCharge;
  			st.chargeStep = 0;
  		}
@@ -11867,7 +13218,7 @@ index f845d6b..c2775d5 100644
  			st.page = kHome;
  			a_key = Key::kEnter;
  		}
-@@ -3672,6 +4646,7 @@ namespace Ui
+@@ -3672,6 +4674,7 @@ namespace Ui
  				break;
  			case Key::kEnter:
  				st.openedApp = st.homeSel;
@@ -11875,7 +13226,7 @@ index f845d6b..c2775d5 100644
  				st.page = PageFor(st.homeSel);
  				st.setSel = 0;
  				st.questScroll = 0;
-@@ -3709,11 +4684,27 @@ namespace Ui
+@@ -3709,11 +4712,28 @@ namespace Ui
  				}
  				if (st.page == kWebPage) {
  					g_webCur = {};
@@ -11894,6 +13245,7 @@ index f845d6b..c2775d5 100644
 +							g_webDrawnKey.clear();
 +							g_webLinks.clear();
 +							g_sel.page = -1;
++							CaptainRefreshHome();
 +							Log("captain: home app opened");
 +						} else {
 +							st.page = kPlaceholderPage;
@@ -11903,7 +13255,7 @@ index f845d6b..c2775d5 100644
  				}
  				break;
  			default: return Action::kNone;
-@@ -4063,13 +5054,43 @@ namespace Ui
+@@ -4063,13 +5083,44 @@ namespace Ui
  			break;
  		}
  		case kWebPage: {
@@ -11937,6 +13289,7 @@ index f845d6b..c2775d5 100644
 +					g_webDrawnKey.clear();
 +					g_webLinks.clear();
 +				}
++				CaptainRefreshHome();
 +				if (CaptainLocal(w) && w.page == "ftl") g_webLive.erase("@cc:ftl-list");
  				if (Online()) g_webVisited.insert(WebKey(w));
 +				if (CaptainLocal(w) && (w.page == "@cc:power-read" || w.page == "@cc:system-map" || w.page == "@cc:ftl-list" || w.page == "@cc:contacts" || w.page.rfind("@cc:contact:",0)==0 || CaptainOrbitPage(w))) {
@@ -11947,7 +13300,7 @@ index f845d6b..c2775d5 100644
  				g_sel.page = -1;
  				webMove = 1;
  				// recent pages (newest first, one entry per page)
-@@ -4266,6 +5287,8 @@ namespace Ui
+@@ -4266,6 +5317,8 @@ namespace Ui
  				}
  				break;
  			}
@@ -11956,7 +13309,7 @@ index f845d6b..c2775d5 100644
  			const bool laid = g_webDrawnKey == WebKey(w);
  			const int  nl = laid ? int(g_webLinks.size()) : 0;
  			const int  view = g_webViewH;
-@@ -4273,6 +5296,12 @@ namespace Ui
+@@ -4273,6 +5326,12 @@ namespace Ui
  			const int  maxScroll = laid ? std::max(0, g_webContentH - view) : 0;
  			switch (a_key) {
  			case Key::kDown: {
@@ -11969,7 +13322,7 @@ index f845d6b..c2775d5 100644
  				int next = w.sel + 1;
  				if (w.sel < 0) {
  					next = 0;
-@@ -4291,6 +5320,12 @@ namespace Ui
+@@ -4291,6 +5350,12 @@ namespace Ui
  				break;
  			}
  			case Key::kUp: {
@@ -11982,7 +13335,7 @@ index f845d6b..c2775d5 100644
  				int prev = w.sel - 1;
  				if (w.sel < 0) {
  					prev = nl - 1;
-@@ -4305,6 +5340,7 @@ namespace Ui
+@@ -4305,6 +5370,7 @@ namespace Ui
  					w.scroll = std::max(0, w.scroll - step);
  					if (w.sel >= 0 && g_webLinks[std::size_t(w.sel)].y + g_webLinks[std::size_t(w.sel)].h > w.scroll + view) w.sel = -1;
  				} else if (w.sel >= 0) {
@@ -11990,7 +13343,7 @@ index f845d6b..c2775d5 100644
  					w.sel = -1;
  				} else {
  					return Action::kNone;
-@@ -4312,8 +5348,31 @@ namespace Ui
+@@ -4312,8 +5378,31 @@ namespace Ui
  				break;
  			}
  			case Key::kEnter: {
@@ -12022,7 +13375,7 @@ index f845d6b..c2775d5 100644
  				if (keyboard(link.target)) {  // a search box: the on-screen keyboard
  					if (a_feedback) *a_feedback = Feedback::kOpen;
  					break;
-@@ -4324,11 +5383,37 @@ namespace Ui
+@@ -4324,11 +5413,37 @@ namespace Ui
  					return Action::kNone;
  				}
  				if (!to.page.empty() && to.page[0] == '@') to.title = link.label;
@@ -12060,7 +13413,7 @@ index f845d6b..c2775d5 100644
  				if (w.sel >= 0 && w.sel < nl && g_webLinks[std::size_t(w.sel)].slider) {  // a number picker
  					const auto& l = g_webLinks[std::size_t(w.sel)];
  					const auto  now = std::chrono::steady_clock::now();
-@@ -4343,7 +5428,7 @@ namespace Ui
+@@ -4343,7 +5458,7 @@ namespace Ui
  					if (g_webSliders.size() > 200) g_webSliders.erase(g_webSliders.begin());
  					break;
  				}
@@ -12069,7 +13422,7 @@ index f845d6b..c2775d5 100644
  				// Right: add to / remove from the favourites
  				const auto key = WebKey(w);
  				const auto it = std::find_if(g_webFavs.begin(), g_webFavs.end(), [&](const WebFav& a_f) { return WebKey(a_f.loc) == key; });
-@@ -4362,12 +5447,22 @@ namespace Ui
+@@ -4362,12 +5477,23 @@ namespace Ui
  				break;
  			}
  			case Key::kBack: {
@@ -12082,6 +13435,7 @@ index f845d6b..c2775d5 100644
  					w = {};
 +					if (st.openedApp == kAppCaptain) st.page = kHome;
 +				}
++				CaptainRefreshHome();
 +				if (CaptainOrbitPage(w)) {
 +					// Retain the saved tile identity/scroll, but require a new
 +					// read before showing vessels from an earlier orbit snapshot.
@@ -12092,7 +13446,7 @@ index f845d6b..c2775d5 100644
  				}
  				g_sel.page = -1;
  				webMove = -1;
-@@ -4434,6 +5529,10 @@ namespace Ui
+@@ -4434,6 +5560,10 @@ namespace Ui
  			g_pendingTile = st.openedApp;
  			g_animating = true;  // raise the screen writer's frame rate before the next Render
  		}
@@ -12103,7 +13457,7 @@ index f845d6b..c2775d5 100644
  		g_camOpen = st.page == kCameraPage;
  		++g_version;
  		return act;
-@@ -4445,15 +5544,43 @@ namespace Ui
+@@ -4445,15 +5575,44 @@ namespace Ui
  		g_state.page = g_battery <= 0 ? kChargePage : kHome;
  		g_state.openedApp = g_battery <= 0 ? int(kAppCharge) : g_state.openedApp;
  		g_state.chargeStep = 0;
@@ -12128,7 +13482,8 @@ index f845d6b..c2775d5 100644
 +				g_webDrawnKey.clear();
 +				g_webLinks.clear();
 +				g_sel.page = -1;
-+				Log("captain 0.5.19: default landing page opened (flight controls and quests)");
++				CaptainRefreshHome();
++				Log("captain 0.5.20: default landing page opened (flight controls and quests)");
 +			} else {
 +				Log("captain: default landing page unavailable; showing app grid");
 +			}
@@ -12147,7 +13502,7 @@ index f845d6b..c2775d5 100644
  
  	bool AtHome()
  	{
-@@ -4601,6 +5728,7 @@ namespace Ui
+@@ -4601,6 +5760,7 @@ namespace Ui
  	{
  		std::lock_guard lk(g_lock);
  		Web::Load(a_folder, g_log);
@@ -12155,12 +13510,19 @@ index f845d6b..c2775d5 100644
  		Log("web: %d sites", int(Web::Sites().size()));
  		if (a_folder && *a_folder) {
  			const std::string folder = a_folder;
-@@ -4625,15 +5753,60 @@ namespace Ui
+@@ -4625,15 +5785,68 @@ namespace Ui
  	std::vector<std::string> WantsWeb()
  	{
  		std::lock_guard lk(g_lock);
 -		return g_state.page == kWebPage && Online() ? WebLiveIds(g_webCur) : std::vector<std::string>{};
 +		return g_state.page == kWebPage && (Online() || CaptainLocal(g_webCur)) ? WebLiveIds(g_webCur) : std::vector<std::string>{};
++	}
++
++	bool CaptainHomeNeedsRefresh()
++	{
++		std::lock_guard lk(g_lock);
++		return g_state.page == kWebPage && g_state.openedApp == kAppCaptain && CaptainHome(g_webCur) &&
++			!g_webLive.contains("@cc:home-actions");
 +	}
 +
 +	static bool CaptainPowerCommandId(const std::string& id)
@@ -12203,6 +13565,7 @@ index f845d6b..c2775d5 100644
 +		if (const auto it = g_webLive.find(a_id); it != g_webLive.end() &&
 +			std::equal(it->second.begin(), it->second.end(), a_blocks.begin(), a_blocks.end(), sameBlock)) return;
 +		if (a_id == "@cc:orbit-list" && g_state.page == kWebPage && CaptainRadarPage(g_webCur)) CaptainRememberFocus();
++		if (a_id == "@cc:home-actions" && g_state.page == kWebPage && CaptainHome(g_webCur)) CaptainRememberFocus();
 +		if (a_id == "@cc:power-read" && g_state.page == kWebPage && CaptainLocal(g_webCur) && g_webCur.page == a_id) {
 +			if (g_webDrawnKey == WebKey(g_webCur) && g_webCur.sel >= 0 && g_webCur.sel < int(g_webLinks.size())) {
 +				const auto& l = g_webLinks[std::size_t(g_webCur.sel)];
@@ -12218,7 +13581,7 @@ index f845d6b..c2775d5 100644
  		// 7. keep only live pages the current page or the history can show again
  		if (g_webLive.size() > 32) {
  			std::set<std::string> keep(shown.begin(), shown.end());
-@@ -4651,6 +5824,7 @@ namespace Ui
+@@ -4651,6 +5864,7 @@ namespace Ui
  		std::lock_guard lk(g_lock);
  		if (a_vars == g_webVars) return;
  		g_webVars = std::move(a_vars);
@@ -12226,7 +13589,7 @@ index f845d6b..c2775d5 100644
  		if (g_state.page == kWebPage) ++g_version;
  	}
  
-@@ -4711,13 +5885,49 @@ namespace Ui
+@@ -4711,13 +5925,49 @@ namespace Ui
  		return g_quests[std::clamp(g_state.questScroll, 0, int(g_quests.size()) - 1)];
  	}
  
@@ -12277,7 +13640,7 @@ index f845d6b..c2775d5 100644
  		for (int i = 0; selected && i < int(g_quests.size()); ++i) {
  			if (g_quests[i].formID == selected) {
  				g_state.questScroll = i;
-@@ -4725,6 +5935,7 @@ namespace Ui
+@@ -4725,6 +5975,7 @@ namespace Ui
  			}
  		}
  		g_questsLoaded = true;
@@ -12285,7 +13648,7 @@ index f845d6b..c2775d5 100644
  		if (g_state.questScroll >= int(g_quests.size())) {
  			g_state.questScroll = std::max(0, int(g_quests.size()) - 1);
  		}
-@@ -4796,13 +6007,14 @@ namespace Ui
+@@ -4796,13 +6047,14 @@ namespace Ui
  		return kOpenKeys[std::clamp(a_index, 0, int(std::size(kOpenKeys)) - 1)].name;
  	}
  
@@ -12302,7 +13665,7 @@ index f845d6b..c2775d5 100644
  		const bool  sideways = s.rotate == 90 || s.rotate == 270;
  		// the upright view spans the texture's width (or height when sideways); its height follows the aspect
  		const int   tw = sideways ? int(a_height) : int(a_width);  // upright width in texture pixels
-@@ -4814,6 +6026,13 @@ namespace Ui
+@@ -4814,6 +6066,13 @@ namespace Ui
  		const int   ix = std::clamp(int(cw * s.insetL), 0, cw - 16), iy = std::clamp(int(ch * s.insetT), 0, ch - 16);
  		const int   iw = std::max(16, cw - ix - int(cw * s.insetR)), ih = std::max(16, ch - iy - int(ch * s.insetB));
  		bool        compose = false;
@@ -12316,7 +13679,7 @@ index f845d6b..c2775d5 100644
  		if (g_bg.w != cw || g_bg.h != ch) {
  			g_bg.Resize(cw, ch);
  			FillBackground(g_bg);
-@@ -4821,7 +6040,7 @@ namespace Ui
+@@ -4821,7 +6080,7 @@ namespace Ui
  		static unsigned musicSeq = 0;
  		static bool     musicPlaying = false;
  		const bool      nowPlaying = Music::Get().playing;
@@ -12325,7 +13688,7 @@ index f845d6b..c2775d5 100644
  			s.day != g_drawn.day || g_version != g_drawnVersion || g_selMoving || nowPlaying != musicPlaying ||
  			((s.page == kMusicPage || s.page == kMusicListPage) && Music::Seq() != musicSeq) ||
  			((s.page == kCameraPage || s.page == kPhotoPage || s.page == kGridPage) && g_camSeq.load() != g_drawnCamSeq)) {
-@@ -4838,7 +6057,7 @@ namespace Ui
+@@ -4838,7 +6097,7 @@ namespace Ui
  					}
  					const bool wake = g_pending == Anim::kWake;
  					const bool open = g_pending == Anim::kLaunch || g_pending == Anim::kClose;
@@ -12334,7 +13697,7 @@ index f845d6b..c2775d5 100644
  					g_scroll.active = false;
  					transition = true;
  				}
-@@ -4854,7 +6073,7 @@ namespace Ui
+@@ -4854,7 +6113,7 @@ namespace Ui
  			g_selMoving = false;
  			DrawPage(g_inner, s);
  			// the list's first item changed on the same page: scroll from the frame on screen to the new one
@@ -12343,7 +13706,7 @@ index f845d6b..c2775d5 100644
  				!g_rows.items.empty() && before.items.front().first != g_rows.items.front().first &&
  				before.top == g_rows.top && g_shown.w == iw && g_shown.h == ih) {
  				for (const auto& [idx, oldY] : before.items) {
-@@ -4903,34 +6122,89 @@ namespace Ui
+@@ -4903,34 +6162,89 @@ namespace Ui
  		g_animating = g_anim.kind != Anim::kNone || g_pending != Anim::kNone || bannerMoving || g_selMoving || g_scroll.active;
  		const float bright = s.brightness / 100.0f * g_fade;
  		g_drawn = s;
@@ -12458,7 +13821,7 @@ index f845d6b..c2775d5 100644
 +	}
  }
 diff --git a/plugin/src/ui.h b/plugin/src/ui.h
-index 1d99b6f..b79d512 100644
+index 1d99b6f..07865a0 100644
 --- a/plugin/src/ui.h
 +++ b/plugin/src/ui.h
 @@ -36,7 +36,7 @@ namespace Ui
@@ -12487,10 +13850,13 @@ index 1d99b6f..b79d512 100644
  
  	// ---- info apps (Character, Ship, Star map): label / value rows, optional bar, section headers ----
  	struct InfoRow
-@@ -173,6 +176,10 @@ namespace Ui
+@@ -173,6 +176,13 @@ namespace Ui
  	// the live pages shown or included by the open browser page ("@news", "@story:0001ABCD", "@here", ...); empty if
  	// none or no signal; feed each with SetWeb
  	std::vector<std::string> WantsWeb();
++	// Fresh entry invalidated the contextual home include. The game task can
++	// prime it before the next key, without refreshing on ordinary arrow input.
++	bool CaptainHomeNeedsRefresh();
 +	std::string PendingCaptainPowerCommand();
 +	bool HasCaptainCommand(const std::string& id);
 +	bool TakeCaptainCommand(const std::string& id);
@@ -12498,7 +13864,7 @@ index 1d99b6f..b79d512 100644
  	void        SetWeb(const std::string& a_id, std::vector<Web::Block> a_blocks);
  	void        SetWebVars(std::map<std::string, std::string> a_vars);  // {name}, {credits}, ...
  
-@@ -186,5 +193,8 @@ namespace Ui
+@@ -186,5 +196,8 @@ namespace Ui
  
  	// Write the current frame into an R8G8B8A8 texture-sized buffer (a_pitch bytes per row).
  	// Returns false if the UI is not ready (no font).
@@ -13367,6 +14733,84 @@ index 0000000..20138fb
 +        f.Blocked();
 +    }
 +    std::cout << checks << " grav native binding checks passed\n";
++}
+diff --git a/plugin/test/captain_hud_layout_test.cpp b/plugin/test/captain_hud_layout_test.cpp
+new file mode 100644
+index 0000000..d9d4c43
+--- /dev/null
++++ b/plugin/test/captain_hud_layout_test.cpp
+@@ -0,0 +1,31 @@
++#include "captain_hud_layout.h"
++#include <array>
++#include <cstdio>
++#include <cstdlib>
++
++int main()
++{
++    unsigned checks = 0;
++    const auto check = [&](bool ok) { ++checks; if (!ok) { std::fprintf(stderr,"HUD layout check %u failed\n",checks); std::exit(1); } };
++    for (const auto w : {320u,640u,800u,1280u,1920u,2560u,3440u,3840u,7680u,32768u})
++        for (const auto h : {240u,480u,600u,720u,1080u,1440u,2160u,4320u,32768u}) {
++            const auto r = CaptainHud::Layout(w,h);
++            check(r.width > 0 && r.height > 0);
++            check(r.x >= 0 && r.y >= 0);
++            check(r.x + r.width < int(w) && r.y + r.height < int(h));
++            check(r.height == r.width * 720 / 800);
++            check(r.width <= 800);
++        }
++    check(CaptainHud::Layout(1920,1080).width == 486);
++    check(CaptainHud::Layout(3440,1080).width == CaptainHud::Layout(1920,1080).width);
++    check(CaptainHud::Layout(1920,1080).x == 1412);
++    check(CaptainHud::Layout(1920,1080).y == 22);
++    check(CaptainHud::Layout(0,1080).width == 0);
++    check(CaptainHud::Layout(1920,0).width == 0);
++    check(CaptainHud::Layout(UINT32_MAX,1080).width == 0);
++    check(CaptainHud::Layout(1920,UINT32_MAX).width == 0);
++    for (const auto completed : std::array<std::uint64_t,5>{0,1,9,10,UINT64_MAX})
++        for (const auto submitted : std::array<std::uint64_t,4>{0,1,9,10})
++            check(CaptainHud::SlotReady(submitted,completed) == (completed != UINT64_MAX && submitted <= completed));
++    std::printf("%u HUD layout and fence-slot checks passed\n",checks);
++}
+diff --git a/plugin/test/captain_hud_shader_test.cpp b/plugin/test/captain_hud_shader_test.cpp
+new file mode 100644
+index 0000000..6452ba5
+--- /dev/null
++++ b/plugin/test/captain_hud_shader_test.cpp
+@@ -0,0 +1,35 @@
++// Native Windows build gate: compile the exact embedded HUD shaders using
++// the same OS compiler as the game plugin, without creating a graphics device.
++#include "captain_hud_shader.h"
++#define WIN32_LEAN_AND_MEAN
++#define NOMINMAX
++#include <windows.h>
++#include <d3dcompiler.h>
++#include <cstdio>
++
++#pragma comment(lib, "d3dcompiler.lib")
++
++int main()
++{
++    struct Stage { const char* entry; const char* profile; };
++    constexpr Stage stages[]{{"VS","vs_5_0"},{"PS","ps_5_0"}};
++    for (const auto& stage : stages) {
++        ID3DBlob* bytes = nullptr;
++        ID3DBlob* errors = nullptr;
++        const HRESULT result = D3DCompile(CaptainHud::Shader,sizeof(CaptainHud::Shader)-1,
++            "CaptainHud",nullptr,nullptr,stage.entry,stage.profile,
++            D3DCOMPILE_ENABLE_STRICTNESS | D3DCOMPILE_OPTIMIZATION_LEVEL3,0,&bytes,&errors);
++        if (errors) {
++            std::fwrite(errors->GetBufferPointer(),1,errors->GetBufferSize(),stderr);
++            errors->Release();
++        }
++        const bool valid = SUCCEEDED(result) && bytes && bytes->GetBufferSize() > 0;
++        if (bytes) bytes->Release();
++        if (!valid) {
++            std::fprintf(stderr,"HUD %s compilation failed (0x%08X).\n",stage.profile,unsigned(result));
++            return 1;
++        }
++        std::printf("HUD %s compiled successfully.\n",stage.profile);
++    }
++    return 0;
 +}
 diff --git a/plugin/test/captain_orbit_test.cpp b/plugin/test/captain_orbit_test.cpp
 new file mode 100644
@@ -14763,10 +16207,19 @@ index 0000000..020cfc0
 +    }
 +}
 diff --git a/plugin/xmake.lua b/plugin/xmake.lua
-index 2b4cd28..8a51175 100644
+index 2b4cd28..64a5c6f 100644
 --- a/plugin/xmake.lua
 +++ b/plugin/xmake.lua
-@@ -47,3 +47,102 @@ target("BatteryTest")
+@@ -22,7 +22,7 @@ target("PhoneTest")
+     add_files("src/**.cpp")
+     add_includedirs("src")
+     -- no precompiled header: screen.cpp includes <windows.h>/<d3d12.h> without CommonLibSF
+-    add_syslinks("d3d12")
++    add_syslinks("d3d12", "dxgi", "d3dcompiler", "user32")
+     add_packages("stb", "nlohmann_json", "zlib")
+     add_cxflags("/utf-8")  -- UTF-8 source (Chinese UI strings)
+ 
+@@ -47,3 +47,116 @@ target("BatteryTest")
      add_files("src/battery.cpp", "test/battery_test.cpp")
      add_includedirs("src")
      add_cxflags("/utf-8")
@@ -14868,4 +16321,18 @@ index 2b4cd28..8a51175 100644
 +    set_kind("binary")
 +    add_files("test/captain_ftl_guard_test.cpp")
 +    add_includedirs("src")
++    add_cxflags("/utf-8")
++
++target("CaptainHudLayoutTest")
++    set_kind("binary")
++    add_files("test/captain_hud_layout_test.cpp")
++    add_includedirs("src")
++    add_cxflags("/utf-8")
++
++-- Compile the exact production HLSL using the Windows compiler; no GPU needed.
++target("CaptainHudShaderTest")
++    set_kind("binary")
++    add_files("test/captain_hud_shader_test.cpp")
++    add_includedirs("src")
++    add_syslinks("d3dcompiler")
 +    add_cxflags("/utf-8")
