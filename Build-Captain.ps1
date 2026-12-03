@@ -2,6 +2,7 @@
 $ErrorActionPreference = 'Stop'
 $root = $PSScriptRoot
 $captainVersion = '0.5.24'
+$buildScriptRevision = '0.5.24-buildfix1'
 $commit = 'e9bd27f24543848160e1a718e527a834a78068b3'
 $patchPath = Join-Path $root 'CaptainApp.patch'
 $menuPath = Join-Path $root 'captainnav.json'
@@ -34,19 +35,27 @@ if (-not $sourceCommit) { $sourceCommit = 'local-build' }
 $patchHash = (Get-FileHash -LiteralPath $patchPath -Algorithm SHA256).Hash.ToLowerInvariant()
 $menuHash = (Get-FileHash -LiteralPath $menuPath -Algorithm SHA256).Hash.ToLowerInvariant()
 Write-Host "Building Captain Controls $captainVersion from repository commit $sourceCommit"
+Write-Host "Build helper: $buildScriptRevision"
 Write-Host "CaptainApp.patch SHA-256: $patchHash"
 Write-Host "captainnav.json SHA-256: $menuHash"
 
 $work = Join-Path ([System.IO.Path]::GetTempPath()) ('CaptainApp-' + [guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Path $work | Out-Null
+# Windows checkout can turn the patch transport into CRLF. Git's binary-patch
+# parser then reports a misleading filename-header error. Keep repository files
+# intact and apply a BOM-free UTF-8/LF copy. Encoded asset bytes stay unchanged.
+$applyPatchPath = Join-Path $work 'CaptainApp.apply.patch'
+[System.IO.File]::WriteAllText($applyPatchPath, $patchText.Replace("`r`n", "`n"), [System.Text.UTF8Encoding]::new($false))
+$appliedPatchHash = (Get-FileHash -LiteralPath $applyPatchPath -Algorithm SHA256).Hash.ToLowerInvariant()
+Write-Host "Applying UTF-8/LF patch SHA-256: $appliedPatchHash"
 $src = Join-Path $work 'starfield-phone'
 Run 'git' @('clone', 'https://github.com/Stevenzsc/starfield-phone.git', $src)
 Push-Location $src
 try {
     Run 'git' @('checkout', '--detach', $commit)
     Run 'git' @('submodule', 'update', '--init', '--recursive')
-    Run 'git' @('apply', '--check', $patchPath)
-    Run 'git' @('apply', $patchPath)
+    Run 'git' @('apply', '--check', $applyPatchPath)
+    Run 'git' @('apply', $applyPatchPath)
     Push-Location 'plugin'
     try {
         Run 'xmake' @('config', '-y', '--mode=releasedbg', '--toolchain=msvc')
@@ -71,10 +80,12 @@ try {
     Copy-Item -LiteralPath $menuPath -Destination (Join-Path $web 'captainnav.json')
     $manifest = [ordered]@{
         captain_version = $captainVersion
+        build_script_revision = $buildScriptRevision
         repository_commit = $sourceCommit
         starphone_source_commit = $commit
         built_utc = [DateTime]::UtcNow.ToString('o')
         patch_sha256 = $patchHash
+        applied_patch_sha256 = $appliedPatchHash
         menu_sha256 = $menuHash
         dll_sha256 = (Get-FileHash -LiteralPath $dll[0].FullName -Algorithm SHA256).Hash.ToLowerInvariant()
     }
