@@ -1,7 +1,7 @@
 # Build a fresh Captain Controls overlay from the pinned StarPhone source snapshot.
 $ErrorActionPreference = 'Stop'
 $root = $PSScriptRoot
-$captainVersion = '0.5.22'
+$captainVersion = '0.5.24'
 $commit = 'e9bd27f24543848160e1a718e527a834a78068b3'
 $patchPath = Join-Path $root 'CaptainApp.patch'
 $menuPath = Join-Path $root 'captainnav.json'
@@ -50,7 +50,7 @@ try {
     Push-Location 'plugin'
     try {
         Run 'xmake' @('config', '-y', '--mode=releasedbg', '--toolchain=msvc')
-        foreach ($testTarget in @('CaptainGravStateTest', 'CaptainFTLGuardTest', 'CaptainContactTravelTest', 'CaptainContactsTest', 'CaptainOrbitTest', 'CaptainRadarTest', 'CaptainVesselRequestTest', 'CaptainVesselPolicyTest', 'CaptainPatrolTest', 'CaptainSystemHistoryTest', 'CaptainCruiseThrottleTest', 'CaptainHudLayoutTest', 'CaptainHudPoseTest', 'CaptainHudShaderTest', 'CaptainLandingCommandsTest', 'CaptainLandingTest')) {
+        foreach ($testTarget in @('CaptainGravStateTest', 'CaptainFTLGuardTest', 'CaptainContactTravelTest', 'CaptainContactsTest', 'CaptainOrbitTest', 'CaptainRadarTest', 'CaptainVesselRequestTest', 'CaptainVesselPolicyTest', 'CaptainPatrolTest', 'CaptainSystemHistoryTest', 'CaptainCruiseThrottleTest', 'CaptainHudLayoutTest', 'CaptainHudPoseTest', 'CaptainHudShaderTest', 'CaptainLandingCommandsTest', 'CaptainLandingTest', 'CaptainLogTest', 'CaptainTransitTest', 'CaptainMonitorFocusTest')) {
             Run 'xmake' @('build', '-y', $testTarget)
             Run 'xmake' @('run', $testTarget)
         }
@@ -79,6 +79,38 @@ try {
         dll_sha256 = (Get-FileHash -LiteralPath $dll[0].FullName -Algorithm SHA256).Hash.ToLowerInvariant()
     }
     $manifest | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $stage 'CAPTAIN_BUILD.json') -Encoding utf8
+
+    # Bundle independently installable companion apps/assets inside the existing artifact.
+    # They do not enter the core MO2 overlay and each can be disabled separately.
+    $extras = Join-Path $stage 'Optional_Addons'
+    New-Item -ItemType Directory -Force $extras | Out-Null
+    foreach ($addon in @('Followers', 'RealFuel', 'Monitors', 'ThirdPersonTablet')) {
+        $addonSource = Join-Path $src ('defaults/addons/' + $addon)
+        $addonArchive = Join-Path $extras ('CaptainControls_' + $addon + '_v' + $captainVersion + '.zip')
+        $addonManifestPath = Join-Path $addonSource 'CAPTAIN_ADDON.json'
+        if (-not (Test-Path -LiteralPath $addonManifestPath -PathType Leaf)) {
+            throw "Missing optional $addon manifest in the applied patch."
+        }
+        $addonManifest = [System.IO.File]::ReadAllText($addonManifestPath) | ConvertFrom-Json
+        if ($addonManifest.captain_version -ne $captainVersion) {
+            throw "Optional $addon requires a different Captain Controls version."
+        }
+        $requiredFiles = if ($addon -eq 'Monitors') {
+            @('CaptainMonitorPrototype.esm', 'Meshes/CaptainControls/CaptainMonitorPrototype.nif')
+        } elseif ($addon -eq 'ThirdPersonTablet') {
+            @('meshes/animtextdata/tables/graphs/Player_Melee.agx', 'meshes/animtextdata/tables/graphs/Player_Gun.agx')
+        } elseif ($addon -eq 'Followers') {
+            @('SFSE/Plugins/PhoneTest/web/captainfollowers.json')
+        } else {
+            @('SFSE/Plugins/PhoneTest/web/captainfuel.json')
+        }
+        foreach ($requiredFile in $requiredFiles) {
+            if (-not (Test-Path -LiteralPath (Join-Path $addonSource $requiredFile) -PathType Leaf)) {
+                throw "Missing optional $addon file: $requiredFile"
+            }
+        }
+        Compress-Archive -Path (Join-Path $addonSource '*') -DestinationPath $addonArchive -Force
+    }
 
     # Keep the existing workflow's output path. CAPTAIN_BUILD.json records the actual version.
     $archive = Join-Path $root 'CaptainControls_v0.2_MO2.zip'
