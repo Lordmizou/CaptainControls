@@ -1,8 +1,8 @@
 # Build a fresh Captain Controls overlay from the pinned StarPhone source snapshot.
 $ErrorActionPreference = 'Stop'
 $root = $PSScriptRoot
-$captainVersion = '0.5.26'
-$buildScriptRevision = '0.5.26-wall-console'
+$captainVersion = '0.5.27'
+$buildScriptRevision = '0.5.27-crew-displays-docking'
 $commit = 'e9bd27f24543848160e1a718e527a834a78068b3'
 $patchPath = Join-Path $root 'CaptainApp.patch'
 $menuPath = Join-Path $root 'captainnav.json'
@@ -79,7 +79,7 @@ try {
     Push-Location 'plugin'
     try {
         Run 'xmake' @('config', '-y', '--mode=releasedbg', '--toolchain=msvc')
-        foreach ($testTarget in @('CaptainGravStateTest', 'CaptainFTLGuardTest', 'CaptainContactTravelTest', 'CaptainContactsTest', 'CaptainOrbitTest', 'CaptainRadarTest', 'CaptainVesselRequestTest', 'CaptainVesselPolicyTest', 'CaptainPatrolTest', 'CaptainSystemHistoryTest', 'CaptainCruiseThrottleTest', 'CaptainHudLayoutTest', 'CaptainHudPoseTest', 'CaptainHudShaderTest', 'CaptainLandingCommandsTest', 'CaptainLandingTest', 'CaptainLogTest', 'CaptainTransitTest', 'CaptainMonitorFocusTest')) {
+        foreach ($testTarget in @('CaptainGravStateTest', 'CaptainFTLGuardTest', 'CaptainContactTravelTest', 'CaptainContactsTest', 'CaptainOrbitTest', 'CaptainRadarTest', 'CaptainVesselRequestTest', 'CaptainVesselPolicyTest', 'CaptainPatrolTest', 'CaptainSystemHistoryTest', 'CaptainCruiseThrottleTest', 'CaptainHudLayoutTest', 'CaptainHudPoseTest', 'CaptainHudShaderTest', 'CaptainLandingCommandsTest', 'CaptainLandingTest', 'CaptainLogTest', 'CaptainTransitTest', 'CaptainMonitorFocusTest', 'CaptainMonitorImageTest', 'CaptainCrewGroupsTest', 'CaptainCrewSearchTest', 'CaptainDockingMotionTest')) {
             Run 'xmake' @('build', '-y', $testTarget)
             Run 'xmake' @('run', $testTarget)
         }
@@ -138,6 +138,26 @@ try {
             @('SFSE/Plugins/PhoneTest/web/captainfollowers.json')
         } else {
             @('SFSE/Plugins/PhoneTest/web/captainfuel.json')
+        }
+        if ($addon -eq 'Monitors') {
+            if ($addonManifest.addon_version -ne '0.5.27') {
+                throw 'Expected the Monitors 0.5.27 display variants.'
+            }
+            $geometryFiles = @($addonManifest.required_geometry_files)
+            if ($geometryFiles.Count -ne 25) {
+                throw 'The five displays require exactly 25 geometry assets.'
+            }
+            foreach ($geometryFile in $geometryFiles) {
+                if ($geometryFile -notmatch '^Geometries/[a-f0-9]{20}/[a-f0-9]{20}\.mesh$') {
+                    throw "Invalid wall geometry path: $geometryFile"
+                }
+            }
+            $modelFiles = @($addonManifest.required_model_files)
+            if ($modelFiles.Count -ne 5) { throw 'Expected five buildable Captain display models.' }
+            foreach ($modelFile in $modelFiles) {
+                if ($modelFile -notmatch '^Meshes/CaptainControls/Captain[A-Za-z]+\.nif$') { throw "Invalid display model path: $modelFile" }
+            }
+            $requiredFiles = @($requiredFiles) + $geometryFiles + $modelFiles
         }
         foreach ($requiredFile in $requiredFiles) {
             if (-not (Test-Path -LiteralPath (Join-Path $addonSource $requiredFile) -PathType Leaf)) {
