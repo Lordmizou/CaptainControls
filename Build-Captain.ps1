@@ -1,8 +1,8 @@
 # Build a fresh Captain Controls overlay from the pinned StarPhone source snapshot.
 $ErrorActionPreference = 'Stop'
 $root = $PSScriptRoot
-$captainVersion = '0.5.24'
-$buildScriptRevision = '0.5.24-buildfix1'
+$captainVersion = '0.5.25'
+$buildScriptRevision = '0.5.25'
 $commit = 'e9bd27f24543848160e1a718e527a834a78068b3'
 $patchPath = Join-Path $root 'CaptainApp.patch'
 $menuPath = Join-Path $root 'captainnav.json'
@@ -107,7 +107,7 @@ try {
             throw "Optional $addon requires a different Captain Controls version."
         }
         $requiredFiles = if ($addon -eq 'Monitors') {
-            @('CaptainMonitorPrototype.esm', 'Meshes/CaptainControls/CaptainMonitorPrototype.nif')
+            @('CaptainMonitorPrototype.esm', 'Meshes/CaptainControls/CaptainMonitorPrototype.nif', 'Materials/CaptainControls/CaptainMonitorScreen.mat', 'Textures/CaptainControls/CaptainMonitorScreen.dds')
         } elseif ($addon -eq 'ThirdPersonTablet') {
             @('meshes/animtextdata/tables/graphs/Player_Melee.agx', 'meshes/animtextdata/tables/graphs/Player_Gun.agx')
         } elseif ($addon -eq 'Followers') {
