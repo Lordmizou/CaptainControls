@@ -9,7 +9,7 @@
       "title": "Captain Command",
       "blocks": [
         {
-          "note": "LOCAL SHIP NETWORK // CAPTAIN CONTROLS 0.5.18"
+          "note": "LOCAL SHIP NETWORK // CAPTAIN CONTROLS 0.5.19"
         },
         {
           "kv": [
@@ -43,7 +43,7 @@
         {
           "link": "Grav jump",
           "to": "ftl",
-          "sub": "Recorded star systems"
+          "sub": "Recently visited and recovered systems"
         },
         {
           "link": "Cruise",
@@ -56,9 +56,9 @@
           "sub": "Planets and contacts"
         },
         {
-          "link": "Ships & Stations",
+          "link": "Radar",
           "to": "@cc:orbit-list",
-          "sub": "Radar, hail, dock and follow"
+          "sub": "Live ships and stations"
         },
         {
           "link": "Engineering",
@@ -118,7 +118,10 @@
           "include": "@cc:throttle-status"
         },
         {
-          "note": "Maintain forward velocity while you move around the ship. Opening the pad keeps the hold active."
+          "note": "Hold forward throttle while you move around the ship. Opening the pad keeps the hold active. During Cruise, the course remains engaged."
+        },
+        {
+          "note": "During Cruise, 0% requests a stop; a higher hold resumes forward throttle on the same course. Release hold returns to automatic Cruise throttle."
         },
         {
           "link": "Hold 0% — Stop",
@@ -148,10 +151,10 @@
         {
           "link": "Release hold",
           "to": "@cc:throttle-release",
-          "sub": "Return speed control to the ship; does not brake"
+          "sub": "Release speed control; Cruise resumes its own throttle"
         },
         {
-          "note": "Cruise, grav jumps, docking, landing, manual piloting and loading a save release the hold. A game menu pauses it. The percentage is your requested setting."
+          "note": "A new flight order, grav jump, docking, landing, manual piloting or loading releases the hold. Game menus pause it. The percentage is your requested setting."
         },
         {
           "link": "Back to Engineering",
