@@ -942,13 +942,13 @@ index 0000000..debe003
 +d0f7f90cb2c23b2b3d20327001f9d22523d3631a665a0e16a3d7c242dd74f1e1  plugin/src/captain_followers.h
 diff --git a/defaults/addons/Followers/CAPTAIN_ADDON.json b/defaults/addons/Followers/CAPTAIN_ADDON.json
 new file mode 100644
-index 0000000..ab9e672
+index 0000000..1fdf728
 --- /dev/null
 +++ b/defaults/addons/Followers/CAPTAIN_ADDON.json
 @@ -0,0 +1,7 @@
 +{
 +  "addon": "Followers",
-+  "captain_version": "0.5.28",
++  "captain_version": "0.5.28.1",
 +  "requires_core": "0.5.27",
 +  "format": 1,
 +  "addon_version": "0.5.27"
@@ -1075,13 +1075,13 @@ index 0000000..c55b8c5
 +}
 diff --git a/defaults/addons/Monitors/CAPTAIN_ADDON.json b/defaults/addons/Monitors/CAPTAIN_ADDON.json
 new file mode 100644
-index 0000000..0a41f33
+index 0000000..8ce148c
 --- /dev/null
 +++ b/defaults/addons/Monitors/CAPTAIN_ADDON.json
 @@ -0,0 +1,138 @@
 +{
 +  "addon": "Monitors",
-+  "captain_version": "0.5.28",
++  "captain_version": "0.5.28.1",
 +  "requires_core": "0.5.27",
 +  "format": 1,
 +  "plugin": "CaptainMonitorPrototype.esm",
@@ -3194,13 +3194,13 @@ HcmV?d00001
 
 diff --git a/defaults/addons/RealFuel/CAPTAIN_ADDON.json b/defaults/addons/RealFuel/CAPTAIN_ADDON.json
 new file mode 100644
-index 0000000..9c9f54e
+index 0000000..4091467
 --- /dev/null
 +++ b/defaults/addons/RealFuel/CAPTAIN_ADDON.json
 @@ -0,0 +1,7 @@
 +{
 +  "addon": "RealFuel",
-+  "captain_version": "0.5.28",
++  "captain_version": "0.5.28.1",
 +  "requires_core": "0.5.25",
 +  "format": 1,
 +  "addon_version": "0.5.25"
@@ -3268,14 +3268,14 @@ index 0000000..fd2e574
 +}
 diff --git a/defaults/addons/ThirdPersonTablet/CAPTAIN_ADDON.json b/defaults/addons/ThirdPersonTablet/CAPTAIN_ADDON.json
 new file mode 100644
-index 0000000..bf9725d
+index 0000000..e94f64e
 --- /dev/null
 +++ b/defaults/addons/ThirdPersonTablet/CAPTAIN_ADDON.json
 @@ -0,0 +1,39 @@
 +{
 +  "addon": "ThirdPersonTablet",
 +  "addon_version": "0.5.24.1",
-+  "captain_version": "0.5.28",
++  "captain_version": "0.5.28.1",
 +  "requires_core": "0.5.24",
 +  "format": 1,
 +  "runtime": "1.16.244",
@@ -4277,7 +4277,7 @@ index 17941fc..f1d4bf2 100644
  		if (queue) queue->Release();
 diff --git a/plugin/src/captain_contact_cruise.cpp b/plugin/src/captain_contact_cruise.cpp
 new file mode 100644
-index 0000000..e53042b
+index 0000000..13a4f11
 --- /dev/null
 +++ b/plugin/src/captain_contact_cruise.cpp
 @@ -0,0 +1,570 @@
@@ -4569,7 +4569,7 @@ index 0000000..e53042b
 +            if (!Current(target,guard)) return "Save or system changed; contact Cruise cancelled.";
 +            ReadAt(out.cell.value,0x28,out.cellId);
 +            if (ambiguousStation || ambiguousMarker || !out.station.value || !out.marker.value) {
-+                REX::INFO("captain 0.5.28: station Cruise unresolved map={:08X} cell={:08X} refs={} station={} marker={} ambiguous-station={} ambiguous-marker={}",
++                REX::INFO("captain 0.5.28.1: station Cruise unresolved map={:08X} cell={:08X} refs={} station={} marker={} ambiguous-station={} ambiguous-marker={}",
 +                    target.id,out.cellId,collector.visited,out.station.value!=nullptr,out.marker.value!=nullptr,ambiguousStation,ambiguousMarker);
 +                if (ambiguousStation || ambiguousMarker)
 +                    return "This contact has more than one station or approach marker. Select the destination in the system map.";
@@ -4641,7 +4641,7 @@ index 0000000..e53042b
 +        order.deadlineMs=now+TimeoutMs;
 +        order.initialRangeMetres=Range(heldHome,resolved.station.value,target.context);
 +        if (!Current(target)) { order={}; return "Save or system changed; contact Cruise cancelled."; }
-+        REX::INFO("captain 0.5.28: station Cruise resolved map={:08X} cell={:08X} station={:08X} marker={:08X} normalized={:08X} initial-range-m={}",
++        REX::INFO("captain 0.5.28.1: station Cruise resolved map={:08X} cell={:08X} station={:08X} marker={:08X} normalized={:08X} initial-range-m={}",
 +            target.id,order.cell,order.station,order.courseReference,order.course,order.initialRangeMetres);
 +        return {};
 +    }
@@ -4666,7 +4666,7 @@ index 0000000..e53042b
 +            std::uint32_t observed=0;
 +            if (!ReadAt(reinterpret_cast<void*>(REL::ID(883585).address()),0,observed) || observed!=order.station)
 +                return Fail(order,"The game did not retain the selected station target.");
-+            REX::INFO("captain 0.5.28: station Cruise HUD target assigned station={:08X}",order.station);
++            REX::INFO("captain 0.5.28.1: station Cruise HUD target assigned station={:08X}",order.station);
 +        }
 +        if (!Current(order.target,guard)) return Fail(order,"Save or system changed; contact Cruise cancelled.");
 +        const auto active=reinterpret_cast<bool (*)()>(REL::ID(1016812).address())();
@@ -4691,7 +4691,7 @@ index 0000000..e53042b
 +                    std::uint32_t cleared=0;
 +                    if (!Course(cleared) || cleared)
 +                        return Fail(order,"The previous Cruise course could not be cleared; activation cancelled.");
-+                    REX::INFO("captain 0.5.28: inactive station Cruise inherited course cleared previous={:08X}",inherited);
++                    REX::INFO("captain 0.5.28.1: inactive station Cruise inherited course cleared previous={:08X}",inherited);
 +                }
 +                if (!Current(order.target,guard)) return Fail(order,"Save or system changed; contact Cruise cancelled.");
 +                if (reinterpret_cast<bool (*)()>(REL::ID(1016812).address())())
@@ -4702,7 +4702,7 @@ index 0000000..e53042b
 +                // just checked free-roam flight/idle/load state. No speed edit.
 +                reinterpret_cast<void (*)(bool)>(REL::ID(1016257).address())(!eligible);
 +                if (!Current(order.target,guard)) return Fail(order,"Save or system changed during Cruise activation.");
-+                REX::INFO("captain 0.5.28: station Cruise start ship={:08X} station={:08X} marker={:08X} course={:08X} fallback={}",
++                REX::INFO("captain 0.5.28.1: station Cruise start ship={:08X} station={:08X} marker={:08X} course={:08X} fallback={}",
 +                    order.ship,order.station,order.courseReference,order.course,!eligible);
 +            }
 +            return {State::Waiting,"Waiting for Cruise activation."};
@@ -4712,7 +4712,7 @@ index 0000000..e53042b
 +        if (!Current(order.target,guard)) return Fail(order,"Save or system changed; contact Cruise cancelled.");
 +        if (order.courseSent) {
 +            if (current!=order.course) return Fail(order,"The game did not retain the requested station course.");
-+            REX::INFO("captain 0.5.28: station Cruise course acknowledged ship={:08X} station={:08X} marker={:08X} course={:08X}; travel not yet verified",
++            REX::INFO("captain 0.5.28.1: station Cruise course acknowledged ship={:08X} station={:08X} marker={:08X} course={:08X}; travel not yet verified",
 +                order.ship,order.station,order.courseReference,order.course);
 +            return {State::Confirmed,"Station Cruise course set. Checking the approach."};
 +        }
@@ -4730,7 +4730,7 @@ index 0000000..e53042b
 +        if (!Current(order.target,guard)) return Fail(order,"Save or system changed; contact Cruise cancelled.");
 +        reinterpret_cast<SetFn>(REL::ID(1016246).address())(order.courseReference);
 +        if (!Current(order.target,guard)) return Fail(order,"Save or system changed during the Cruise course request.");
-+        REX::INFO("captain 0.5.28: station Cruise course requested ship={:08X} station={:08X} marker={:08X} expected-normalized={:08X}",
++        REX::INFO("captain 0.5.28.1: station Cruise course requested ship={:08X} station={:08X} marker={:08X} expected-normalized={:08X}",
 +            order.ship,order.station,order.courseReference,order.course);
 +        return {State::Waiting,"Waiting for the station course to lock."};
 +    }
@@ -4753,7 +4753,7 @@ index 0000000..e53042b
 +    {
 +        if (!watch.order.ship) return {};
 +        auto finish=[&](std::string detail) {
-+            REX::INFO("captain 0.5.28: station Cruise outcome ship={:08X} station={:08X} marker={:08X} course={:08X} initial-range-m={} last-range-m={} best-range-m={} approach={}: {}",
++            REX::INFO("captain 0.5.28.1: station Cruise outcome ship={:08X} station={:08X} marker={:08X} course={:08X} initial-range-m={} last-range-m={} best-range-m={} approach={}: {}",
 +                watch.order.ship,watch.order.station,watch.order.courseReference,watch.order.course,
 +                watch.initialRangeMetres,watch.lastRangeMetres,watch.bestRangeMetres,watch.approachObserved,detail);
 +            watch={};
@@ -4836,7 +4836,7 @@ index 0000000..e53042b
 +        if (!current) return finish("The station course was cleared. Cruise is still active."+rangeText);
 +        if (watch.approachObserved) {
 +            if (!wasApproaching)
-+                REX::INFO("captain 0.5.28: station Cruise approach observed station={:08X} initial-range-m={} current-range-m={}",
++                REX::INFO("captain 0.5.28.1: station Cruise approach observed station={:08X} initial-range-m={} current-range-m={}",
 +                    order.station,watch.initialRangeMetres,range);
 +            return {false,!wasApproaching,"Station approach observed; Cruise remains active."+rangeText};
 +        }
@@ -4844,7 +4844,7 @@ index 0000000..e53042b
 +            const auto changed=!watch.delayReported;
 +            watch.delayReported=true;
 +            if (changed)
-+                REX::INFO("captain 0.5.28: station Cruise active without verified approach station={:08X} initial-range-m={} current-range-m={}",
++                REX::INFO("captain 0.5.28.1: station Cruise active without verified approach station={:08X} initial-range-m={} current-range-m={}",
 +                    order.station,watch.initialRangeMetres,range);
 +            return {false,changed,"Cruise is active; a station approach has not yet been verified."+rangeText};
 +        }
@@ -5121,7 +5121,7 @@ index 0000000..546930d
 +}
 diff --git a/plugin/src/captain_contacts.cpp b/plugin/src/captain_contacts.cpp
 new file mode 100644
-index 0000000..ebd8909
+index 0000000..0abeaa6
 --- /dev/null
 +++ b/plugin/src/captain_contacts.cpp
 @@ -0,0 +1,812 @@
@@ -5396,7 +5396,7 @@ index 0000000..ebd8909
 +        {
 +            if (!ready.exchange(false,std::memory_order_acq_rel)) return;
 +            Invalidate(true);
-+            REX::ERROR("captain 0.5.28: starmap contact observer stopped after UI exception");
++            REX::ERROR("captain 0.5.28.1: starmap contact observer stopped after UI exception");
 +        }
 +        class MapHandler final : public RE::Scaleform::GFx::FunctionHandler
 +        {
@@ -5463,7 +5463,7 @@ index 0000000..ebd8909
 +                        std::chrono::duration_cast<std::chrono::milliseconds>(now.time_since_epoch()).count())) return;
 +                    changed=cache.Get().revision!=previousRevision;
 +                }
-+                if (changed) REX::INFO("captain 0.5.28: contacts snapshot system={:08X} rows={} contacts={} truncated={}",
++                if (changed) REX::INFO("captain 0.5.28.1: contacts snapshot system={:08X} rows={} contacts={} truncated={}",
 +                    capture.map.system,collector.visited,contactCount,collector.truncated);
 +                const auto sequence=observationSerial.fetch_add(1,std::memory_order_acq_rel)+1;
 +                if (collector.travelRequest && Current(token)) {
@@ -5680,7 +5680,7 @@ index 0000000..ebd8909
 +                if (ReadMapIdentity()!=map) { FinishTravel(TravelOutcome::MapChanged,version); return; }
 +                using PlotFn=void (*)(void*,std::uint32_t);
 +                reinterpret_cast<PlotFn>(REL::ID(94692).address())(menu.get(),plan.Target().id);
-+                REX::INFO("captain 0.5.28: contact stock route requested system={:08X} id={:08X} type={}",
++                REX::INFO("captain 0.5.28.1: contact stock route requested system={:08X} id={:08X} type={}",
 +                    plan.Target().system,plan.Target().id,plan.Target().bodyType);
 +                return;
 +            }
@@ -5760,7 +5760,7 @@ index 0000000..ebd8909
 +        const auto* menus=SFSE::GetMenuInterface();
 +        auto* ui=RE::UI::GetSingleton();
 +        if (!Runtime() || !menus || !ui) {
-+            REX::WARN("captain 0.5.28: vanilla starmap contacts unavailable on this runtime");
++            REX::WARN("captain 0.5.28.1: vanilla starmap contacts unavailable on this runtime");
 +            return;
 +        }
 +        constexpr std::array<std::size_t,2> offsets{0x228,0x2A1};
@@ -5771,7 +5771,7 @@ index 0000000..ebd8909
 +            std::uint8_t opcode=0; std::int32_t displacement=0;
 +            if (!ReadAt(reinterpret_cast<const void*>(base),offsets[i],opcode) || opcode!=0xE8 ||
 +                !ReadAt(reinterpret_cast<const void*>(base),offsets[i]+1,displacement)) {
-+                REX::WARN("captain 0.5.28: UI advance hook differs; contacts disabled");
++                REX::WARN("captain 0.5.28.1: UI advance hook differs; contacts disabled");
 +                return;
 +            }
 +            originals[i]=reinterpret_cast<AdvanceFn>(base+offsets[i]+5+displacement);
@@ -5800,7 +5800,7 @@ index 0000000..ebd8909
 +            }
 +        }
 +        ready.store(true,std::memory_order_release);
-+        REX::INFO("captain 0.5.28: visible vanilla starmap contact observer ready");
++        REX::INFO("captain 0.5.28.1: visible vanilla starmap contact observer ready");
 +    }
 +    bool Available() { return ready.load(std::memory_order_acquire); }
 +    bool RefreshPaused() { return refreshPaused.load(std::memory_order_acquire); }
@@ -6887,10 +6887,10 @@ index 0000000..bc4e7cb
 +}
 diff --git a/plugin/src/captain_followers.cpp b/plugin/src/captain_followers.cpp
 new file mode 100644
-index 0000000..47d32d1
+index 0000000..931a6ba
 --- /dev/null
 +++ b/plugin/src/captain_followers.cpp
-@@ -0,0 +1,1030 @@
+@@ -0,0 +1,1064 @@
 +#include "pch.h"
 +#include "captain_followers.h"
 +#include "captain_crew_groups.h"
@@ -7449,7 +7449,7 @@ index 0000000..47d32d1
 +        }
 +        bool TicketCurrent(std::uint64_t context, std::uint64_t revision, std::uint32_t character, Current current)
 +        { return GroupsCurrent(context, current) && revision == groupBook.Revision() && character == groupBook.Character(); }
-+        std::string ValidateMember(const GroupMember& member, Current current, Owned& player, Owned& actor, bool order)
++        std::string ValidateMember(const GroupMember& member, Current current, Owned& player, Owned& actor, bool order, bool confirmingInvite = false)
 +        {
 +            const auto& request = member.request;
 +            if (!GroupsCurrent(request.context, current)) return "The save changed. Reopen Followers & crew.";
@@ -7468,7 +7468,10 @@ index 0000000..47d32d1
 +                return request.handle && candidate.handle == request.handle;
 +            });
 +            const bool inRoster = found != roster.members.end() && (found->crew || (found->listedFollowing && Follows(actor.value, player.value)));
-+            if (!inRoster && !CaptainLiga::Member(actor.value)) return "This person is no longer in your follower or crew roster.";
++            // Enrollment can transiently remove an actor from the available-crew
++            // list before the team alias and faction settle. Permit that only
++            // while observing confirmation, never while authorizing an order.
++            if (!inRoster && !CaptainLiga::Member(actor.value) && !confirmingInvite) return "This person is no longer in your follower or crew roster.";
 +            if (!PlayerCurrent(player.value, request.context, current)) return "The save changed. Reopen Followers & crew.";
 +            if (order) {
 +                const auto reason = OrderState(actor.value, player.value); if (!reason.empty()) return reason;
@@ -7477,14 +7480,14 @@ index 0000000..47d32d1
 +            }
 +            return {};
 +        }
-+        enum class BatchPhase { Wake, Ready, Inviting, Ordering };
++        enum class BatchPhase { Wake, Ready, Inviting, ConfirmingInvite, Ordering };
 +        struct Batch
 +        {
 +            GroupTicket ticket;
 +            BatchPhase phase = BatchPhase::Ready;
 +            std::size_t next = 0, issued = 0, skipped = 0, failed = 0, recruited = 0;
 +            std::uint64_t cancellation = 0;
-+            Clock::time_point deadline{}, callDeadline{}, recruitGrace{};
++            Clock::time_point deadline{}, callDeadline{}, recruitGrace{}, membershipDeadline{}, nextMembershipCheck{};
 +            std::shared_ptr<CaptainLiga::Completion> completion;
 +            std::string firstFailure;
 +        };
@@ -7503,8 +7506,10 @@ index 0000000..47d32d1
 +        void SkipMember(Batch& value, std::string reason, bool failed = false)
 +        {
 +            if (failed) ++value.failed; else ++value.skipped;
-+            if (value.firstFailure.empty()) value.firstFailure = std::move(reason);
-+            ++value.next; value.phase = BatchPhase::Ready; value.completion.reset(); value.recruitGrace = {};
++            const auto& member = value.ticket.members[value.next];
++            REX::INFO("captain: group member skipped name={} actor={:08X}: {}", member.identity.name, member.request.id, reason);
++            if (value.firstFailure.empty()) value.firstFailure = member.identity.name + ": " + reason;
++            ++value.next; value.phase = BatchPhase::Ready; value.completion.reset(); value.recruitGrace = {}; value.membershipDeadline = {}; value.nextMembershipCheck = {};
 +        }
 +        std::string BatchResult(const Batch& value, const std::string& ending = {})
 +        {
@@ -7808,7 +7813,11 @@ index 0000000..47d32d1
 +        std::vector<GroupMember> selected;
 +        std::string reason;
 +        for (const auto& entry : fresh.entries) if (entry.group == candidate.group) {
-+            if (!entry.canOrder) { if (reason.empty()) reason = entry.orderReason; continue; }
++            if (!entry.canOrder) {
++                REX::INFO("captain: group member unavailable name={} actor={:08X}: {}", entry.name, entry.id, entry.orderReason);
++                if (reason.empty()) reason = entry.name + ": " + entry.orderReason;
++                continue;
++            }
 +            const auto memberToken = ParseToken(entry.memberToken);
 +            const auto member = std::find_if(memberTickets.begin(), memberTickets.end(), [&](const MemberTicket& ticket) {
 +                return ticket.token == memberToken && !ticket.used && !ticket.savedOnly && ticket.context == context &&
@@ -7873,11 +7882,14 @@ index 0000000..47d32d1
 +                pending.phase = BatchPhase::Ready;
 +            } else {
 +                Owned player, actor;
-+                const auto validation = ValidateMember(pending.ticket.members[pending.next], current, player, actor, false);
++                const auto validation = ValidateMember(pending.ticket.members[pending.next], current, player, actor, false, pending.phase == BatchPhase::Inviting);
 +                if (state < 0 || !validation.empty()) SkipMember(pending, validation.empty() ? "LIGA canceled an order." : validation, true);
 +                else if (pending.phase == BatchPhase::Inviting) {
-+                    if (!CaptainLiga::Member(actor.value)) SkipMember(pending, "LIGA declined to recruit a crew member.", true);
-+                    else { ++pending.recruited; pending.phase = BatchPhase::Ready; pending.recruitGrace = now + std::chrono::seconds(8); }
++                    // The script's void return is not proof of acceptance or
++                    // refusal. The alias's faction change may arrive later.
++                    pending.phase = BatchPhase::ConfirmingInvite;
++                    pending.membershipDeadline = now + std::chrono::seconds(5);
++                    pending.nextMembershipCheck = now;
 +                } else {
 +                    const auto applied = CaptainLiga::State(actor.value);
 +                    if (!CaptainLiga::Member(actor.value) || !applied || *applied != OrderValue(pending.ticket.order))
@@ -7890,6 +7902,23 @@ index 0000000..47d32d1
 +            const auto result = BatchResult(pending); batch.reset(); return result;
 +        }
 +        if (outstanding) return {}; // canceled prior batch still finishing; never race its recruitment
++        if (pending.phase == BatchPhase::ConfirmingInvite) {
++            if (now < pending.nextMembershipCheck) return {};
++            pending.nextMembershipCheck = now + std::chrono::milliseconds(250);
++            Owned player, actor;
++            const auto validation = ValidateMember(pending.ticket.members[pending.next], current, player, actor, false, true);
++            if (!validation.empty()) { SkipMember(pending, validation, true); return {}; }
++            if (CaptainLiga::Member(actor.value)) {
++                REX::INFO("captain: LIGA enrollment confirmed name={} actor={:08X}", pending.ticket.members[pending.next].identity.name, pending.ticket.members[pending.next].request.id);
++                ++pending.recruited; pending.phase = BatchPhase::Ready;
++                pending.recruitGrace = now + std::chrono::seconds(8);
++            } else if (now >= pending.membershipDeadline) {
++                const auto diag = CaptainLiga::RecruitmentStatus(actor.value, player.value, pending.ticket.context, current);
++                REX::INFO("captain: LIGA enrollment unconfirmed name={} actor={:08X}: {}", pending.ticket.members[pending.next].identity.name, pending.ticket.members[pending.next].request.id, diag);
++                SkipMember(pending, "LIGA invitation not confirmed. Check its invitation message or invite through LIGA first.", true);
++                return {};
++            } else return {};
++        }
 +        Owned player, actor;
 +        const auto validation = ValidateMember(pending.ticket.members[pending.next], current, player, actor, true);
 +        if (!validation.empty()) {
@@ -7901,7 +7930,12 @@ index 0000000..47d32d1
 +        }
 +        CaptainLiga::Action action;
 +        if (pending.phase == BatchPhase::Wake) action = CaptainLiga::Action::Wake;
-+        else if (!CaptainLiga::Member(actor.value)) { action = CaptainLiga::Action::Invite; pending.phase = BatchPhase::Inviting; }
++        else if (!CaptainLiga::Member(actor.value)) {
++            REX::INFO("captain: LIGA invite name={} actor={:08X}: {}", pending.ticket.members[pending.next].identity.name,
++                pending.ticket.members[pending.next].request.id,
++                CaptainLiga::RecruitmentStatus(actor.value, player.value, pending.ticket.context, current));
++            action = CaptainLiga::Action::Invite; pending.phase = BatchPhase::Inviting;
++        }
 +        else {
 +            action = LigaAction(pending.ticket.order);
 +            if (pending.ticket.order == Order::Follow) {
@@ -8918,7 +8952,7 @@ index 0000000..ca583b9
 +}
 diff --git a/plugin/src/captain_hud.cpp b/plugin/src/captain_hud.cpp
 new file mode 100644
-index 0000000..0ceccd4
+index 0000000..2c47abb
 --- /dev/null
 +++ b/plugin/src/captain_hud.cpp
 @@ -0,0 +1,486 @@
@@ -8994,7 +9028,7 @@ index 0000000..0ceccd4
 +        {
 +            if (status.exchange(value) != value && log) {
 +                char message[320];
-+                std::snprintf(message,sizeof(message),"captain 0.5.28: HUD %s (0x%08X)",Text(value),unsigned(error));
++                std::snprintf(message,sizeof(message),"captain 0.5.28.1: HUD %s (0x%08X)",Text(value),unsigned(error));
 +                log(message);
 +            }
 +        }
@@ -9652,7 +9686,7 @@ index 0000000..f409af2
 +}
 diff --git a/plugin/src/captain_landing.cpp b/plugin/src/captain_landing.cpp
 new file mode 100644
-index 0000000..91d5714
+index 0000000..fe1719e
 --- /dev/null
 +++ b/plugin/src/captain_landing.cpp
 @@ -0,0 +1,990 @@
@@ -9836,7 +9870,7 @@ index 0000000..91d5714
 +            result = Result{kind, plan.target, std::move(message), reopen};
 +            active.store(false, std::memory_order_release);
 +            selfClosing.store(0, std::memory_order_release);
-+            REX::INFO("captain 0.5.28: landing result planet={:08X} kind={} {}", plan.target.planet,
++            REX::INFO("captain 0.5.28.1: landing result planet={:08X} kind={} {}", plan.target.planet,
 +                static_cast<unsigned>(kind), result->message);
 +        }
 +        void CloseIntent()
@@ -10140,7 +10174,7 @@ index 0000000..91d5714
 +            if (!RefreshObservedSites(cached, target, sites)) return;
 +            cached.note = sites.empty() ? "The last planet view offered no named landing sites. Choose a surface location or refresh." :
 +                "Landing sites retained from your last view of this planet. The game checks the destination again before landing.";
-+            REX::INFO("captain 0.5.28: retained landing sites planet={:08X} count={} from existing map; no navigation requested",
++            REX::INFO("captain 0.5.28.1: retained landing sites planet={:08X} count={} from existing map; no navigation requested",
 +                target.planet, sites.size());
 +        }
 +        bool DispatchNamed(const Request& plan, const Map& map)
@@ -10204,7 +10238,7 @@ index 0000000..91d5714
 +            using PermissionFn = bool (*)(std::uint32_t, bool, bool, RE::BSString*);
 +            if (!Current(plan) || ReadMap() != map) return false;
 +            if (!reinterpret_cast<PermissionFn>(REL::ID(1016672).address())(plan.target.planet, false, true, &nativeReason)) {
-+                REX::INFO("captain 0.5.28: native landing permission refused planet={:08X} {}", plan.target.planet, nativeReason.c_str());
++                REX::INFO("captain 0.5.28.1: native landing permission refused planet={:08X} {}", plan.target.planet, nativeReason.c_str());
 +                reason = "The game's current travel rules block landing. Check the starmap for the reason.";
 +                return false;
 +            }
@@ -10336,7 +10370,7 @@ index 0000000..91d5714
 +            RE::BSFixedString nativeReason;
 +            using CanFn = bool (*)(void*, RE::BSFixedString*);
 +            if (!reinterpret_cast<CanFn>(REL::ID(96248).address())(reinterpret_cast<void*>(provider), &nativeReason)) {
-+                REX::INFO("captain 0.5.28: native landing execution refused planet={:08X} {}", plan.target.planet, nativeReason.c_str());
++                REX::INFO("captain 0.5.28.1: native landing execution refused planet={:08X} {}", plan.target.planet, nativeReason.c_str());
 +                error = "The game's landing checks currently block this destination. Review the starmap.";
 +                return ExecuteOutcome::Blocked;
 +            }
@@ -10394,7 +10428,7 @@ index 0000000..91d5714
 +            }
 +            if (!Current(plan)) { Cancel(); return "Save or system changed; landing cancelled."; }
 +            queue->AddMessage(RE::BSFixedString{MapName}, RE::UI_MESSAGE_TYPE::kShow);
-+            REX::INFO("captain 0.5.28: landing map queued mode={} home={:08X} planet={:08X} site={:08X}",
++            REX::INFO("captain 0.5.28.1: landing map queued mode={} home={:08X} planet={:08X} site={:08X}",
 +                static_cast<unsigned>(mode), target.home, target.planet, plan.selected.handle);
 +            return {};
 +        }
@@ -10580,7 +10614,7 @@ index 0000000..91d5714
 +            if (!DispatchNamed(plan, map)) {
 +                Complete(plan, ResultKind::Failed, "The landing request could not verify this site. Select it in the starmap."); return;
 +            }
-+            REX::INFO("captain 0.5.28: native landing route selected planet={:08X} marker={:08X} {}",
++            REX::INFO("captain 0.5.28.1: native landing route selected planet={:08X} marker={:08X} {}",
 +                plan.target.planet, plan.selected.handle, plan.selected.name);
 +        }
 +    }
@@ -10626,7 +10660,7 @@ index 0000000..91d5714
 +        catch (...) {
 +            enabled.store(false, std::memory_order_release);
 +            Cancel();
-+            REX::ERROR("captain 0.5.28: landing bridge stopped after UI exception");
++            REX::ERROR("captain 0.5.28.1: landing bridge stopped after UI exception");
 +        }
 +    }
 +    std::optional<Result> TakeResult()
@@ -10926,10 +10960,10 @@ index 0000000..03ea894
 +}
 diff --git a/plugin/src/captain_liga.cpp b/plugin/src/captain_liga.cpp
 new file mode 100644
-index 0000000..edc31e7
+index 0000000..fb308c7
 --- /dev/null
 +++ b/plugin/src/captain_liga.cpp
-@@ -0,0 +1,340 @@
+@@ -0,0 +1,381 @@
 +#include "pch.h"
 +#include "captain_liga.h"
 +#include "RE/B/BSTSmartPointer.h"
@@ -11114,6 +11148,12 @@ index 0000000..edc31e7
 +                std::uint32_t flags = 0;
 +                return ReadAt(out.get(), 0x10, flags) && (flags & 7) == 7 && out->GetHandle() == handle && guard_.Valid();
 +            }
++            std::optional<bool> InviteAny()
++            {
++                bool value = false;
++                if (!Get("::bSwInviteAny_var", value)) return {};
++                return value;
++            }
 +            std::shared_ptr<Completion> Send(Action action, void* actor)
 +            {
 +                ObjectPtr actorObject;
@@ -11131,7 +11171,8 @@ index 0000000..edc31e7
 +                        Variable player, yes, no; player = playerObject_; yes = true; no = false;
 +                        packed.push_back(player); packed.push_back(yes); packed.push_back(no);
 +                    } else if (action == Action::Invite) {
-+                        Variable yes, no; yes = true; no = false; packed.push_back(yes); packed.push_back(no);
++                        // Match LIGA's own individual terminal invitation, including feedback.
++                        Variable yes; yes = true; packed.push_back(yes); packed.push_back(yes);
 +                    } else {
 +                        Variable command;
 +                        command = std::int32_t(action == Action::Follow ? 1 : action == Action::Stay ? 2 : 15);
@@ -11243,6 +11284,40 @@ index 0000000..edc31e7
 +        if (!std::isfinite(state) || state < 0 || state > 31 || std::floor(state) != state) return {};
 +        return static_cast<int>(state);
 +    }
++    std::string RecruitmentStatus(void* actor, void* player, std::uint64_t context, Current current)
++    {
++        // IDs verified against the supplied LIGA 1.04 quest VMAD. These are
++        // Starfield.esm forms. Diagnostics only: never edit factions or values.
++        Guard guard{context, current};
++        if (!Bindings() || !guard.Valid() || !Form(actor, RE::FormType::kACHR) || actor == player)
++            return "invitation diagnostics unavailable";
++        Reader reader(guard);
++        if (!reader.Open(player)) return "LIGA not ready for diagnostics";
++        const auto any = reader.InviteAny();
++        const auto lookup = reinterpret_cast<void* (*)(std::uint32_t)>(REL::ID(47401).address());
++        auto faction = [&](std::uint32_t id) -> std::string {
++            if (!guard.Valid()) return "unknown";
++            auto* form = lookup(id);
++            if (!Form(form, RE::FormType::kFACT) || !guard.Valid()) return "unknown";
++            using Fn = bool (*)(void*, std::uint32_t, void*, void*);
++            const bool found = reinterpret_cast<Fn>(REL::ID(116844).address())(nullptr, 0, actor, form);
++            return guard.Valid() ? (found ? "yes" : "no") : "unknown";
++        };
++        auto av = [&](std::uint32_t id) -> std::string {
++            if (!guard.Valid()) return "unknown";
++            auto* form = lookup(id);
++            if (!Form(form, RE::FormType::kAVIF) || !guard.Valid()) return "unknown";
++            using Fn = float (*)(void*, std::uint32_t, void*, void*);
++            const float value = reinterpret_cast<Fn>(REL::ID(118329).address())(nullptr, 0, actor, form);
++            return guard.Valid() && std::isfinite(value) ? std::to_string(value) : "unknown";
++        };
++        const auto availableCompanion = faction(0xD875), availableCrew = faction(0x14314);
++        const auto companionAnger = av(0x2DA12), eliteAnger = av(0x6D17D);
++        return "available companion faction=" + availableCompanion + ", available crew faction=" + availableCrew +
++            ", companion anger=" + companionAnger + ", elite anger=" + eliteAnger +
++            ", Invite Anyone=" + (any ? (*any ? "on" : "off") : "unknown") +
++            ", personal quest lock checked by LIGA itself";
++    }
 +    bool Ready(void* player, std::uint64_t context, Current current, std::string& reason)
 +    {
 +        reason.clear();
@@ -11272,10 +11347,10 @@ index 0000000..edc31e7
 +}
 diff --git a/plugin/src/captain_liga.h b/plugin/src/captain_liga.h
 new file mode 100644
-index 0000000..60d77b6
+index 0000000..1c4836a
 --- /dev/null
 +++ b/plugin/src/captain_liga.h
-@@ -0,0 +1,25 @@
+@@ -0,0 +1,27 @@
 +#pragma once
 +
 +#include <atomic>
@@ -11293,6 +11368,8 @@ index 0000000..60d77b6
 +    bool Ready(void* player, std::uint64_t context, Current current, std::string& reason);
 +    bool Member(void* actor);
 +    std::optional<int> State(void* actor);
++    // Read-only diagnostics from the authored LIGA 1.04 invitation conditions.
++    std::string RecruitmentStatus(void* actor, void* player, std::uint64_t context, Current current);
 +    // Exactly one authored method is submitted. The callback only reports
 +    // completion; it never chains further work on a Papyrus worker thread.
 +    // Recall calls MoveToTarget with one non-null actor, the current player,
@@ -12176,7 +12253,7 @@ index 0000000..a64825a
 +}
 diff --git a/plugin/src/captain_orbit.cpp b/plugin/src/captain_orbit.cpp
 new file mode 100644
-index 0000000..0cf3017
+index 0000000..5374df8
 --- /dev/null
 +++ b/plugin/src/captain_orbit.cpp
 @@ -0,0 +1,419 @@
@@ -12590,7 +12667,7 @@ index 0000000..0cf3017
 +            if (summary!=lastSummary) {
 +                lastSummary=summary;
 +                const auto stations=std::count_if(out.entries.begin(),out.entries.end(),[](const Entry& entry){return entry.kind==Kind::Station;});
-+                REX::INFO("captain 0.5.28: orbit home={:08X} planet={:08X} cells={} candidates={} ships={} stations={} partial={} positioned={} homePosition={} homeAxes={} unavailablePositions={} rangeMismatches={}",
++                REX::INFO("captain 0.5.28.1: orbit home={:08X} planet={:08X} cells={} candidates={} ships={} stations={} partial={} positioned={} homePosition={} homeAxes={} unavailablePositions={} rangeMismatches={}",
 +                    home.id,planet,cells.count,collector.count,out.entries.size()-static_cast<std::size_t>(stations),stations,out.truncated,positioned,homePosition,homeAxes,unavailablePositions,rangeMismatches);
 +            }
 +            return out;
@@ -15455,7 +15532,7 @@ index 0000000..26bb561
 +}
 diff --git a/plugin/src/captain_transit.cpp b/plugin/src/captain_transit.cpp
 new file mode 100644
-index 0000000..24f5dda
+index 0000000..6b42486
 --- /dev/null
 +++ b/plugin/src/captain_transit.cpp
 @@ -0,0 +1,346 @@
@@ -15777,7 +15854,7 @@ index 0000000..24f5dda
 +        if (!guard.Current()) return {};
 +        if (cached.phase != result.phase || cached.epoch != result.epoch || cached.reliable != result.reliable ||
 +            cached.destination != result.destination) {
-+            REX::INFO("captain 0.5.28: TRANSIT installed={} reliable={} phase={} epoch={} destination={:08X} remaining={} detail={}",
++            REX::INFO("captain 0.5.28.1: TRANSIT installed={} reliable={} phase={} epoch={} destination={:08X} remaining={} detail={}",
 +                result.installed, result.reliable, static_cast<int>(result.phase), result.epoch, result.destination,
 +                result.remainingSeconds.value_or(-1), result.detail);
 +        }
@@ -17865,7 +17942,6 @@ index 991f3d4..064faa9 100644
  			{ "飞船中继", "Ship relay" },
  			{ "城市网络", "City network" },
 diff --git a/plugin/src/main.cpp b/plugin/src/main.cpp
-index 376e2bd..96ebd40 100644
 --- a/plugin/src/main.cpp
 +++ b/plugin/src/main.cpp
 @@ -32,17 +32,36 @@
@@ -18111,13 +18187,13 @@ index 376e2bd..96ebd40 100644
 +		auto* operations = RE::SaveLoadEvent::GetEventSource();
 +		auto* loaded = RE::TESLoadGameEvent::GetEventSource();
 +		if (!operations || !loaded) {
-+			REX::ERROR("captain 0.5.28: save-load observers unavailable; remote flight orders disabled");
++			REX::ERROR("captain 0.5.28.1: save-load observers unavailable; remote flight orders disabled");
 +			return;
 +		}
 +		operations->RegisterSink(&g_captainSaveLoadSink);
 +		loaded->RegisterSink(&g_captainLoadedSink);
 +		g_captainLoadObserversReady = true;
-+		REX::INFO("captain 0.5.28: save-load observers ready");
++		REX::INFO("captain 0.5.28.1: save-load observers ready");
 +	}
 +	bool CaptainOrderCurrent(std::uint64_t epoch)
 +	{
@@ -18134,7 +18210,7 @@ index 376e2bd..96ebd40 100644
 +		g_captainThrottlePercent = -1;
 +		std::erase_if(g_steps, [](const Step& step) { return step.binding == kStepCaptainThrottle; });
 +		g_captainThrottleDetail = detail;
-+		if (active) REX::INFO("captain 0.5.28: THROTTLE hold released after {} updates: {}", g_captainThrottleDispatches, detail);
++		if (active) REX::INFO("captain 0.5.28.1: THROTTLE hold released after {} updates: {}", g_captainThrottleDispatches, detail);
 +		g_captainThrottleDispatches = 0;
 +	}
 +	std::string StopCaptainPatrol(CaptainPatrol::StopReason reason, const std::string& detail, bool forget = false)
@@ -18153,7 +18229,7 @@ index 376e2bd..96ebd40 100644
 +		if (active || reason == CaptainPatrol::StopReason::Released ||
 +		    reason == CaptainPatrol::StopReason::FlightUnavailable || reason == CaptainPatrol::StopReason::PathFailed || outcome != detail)
 +			g_captainPatrolDetail = outcome;
-+		if (active) REX::INFO("captain 0.5.28: PATROL stopped: {}", outcome);
++		if (active) REX::INFO("captain 0.5.28.1: PATROL stopped: {}", outcome);
 +		return outcome;
 +	}
 +	std::string StopCaptainFollow(const std::string& detail, bool forget = false)
@@ -18169,7 +18245,7 @@ index 376e2bd..96ebd40 100644
 +		}
 +		bool released = false;
 +		const auto result = Stats::CaptainStopFollow(forget, &released, active ? detail : std::string{});
-+		if (active) REX::INFO("captain 0.5.28: follow release confirmed={}: {} {}", released, detail, result);
++		if (active) REX::INFO("captain 0.5.28.1: follow release confirmed={}: {} {}", released, detail, result);
 +		return released ? std::string{} : result.empty() ? "The previous autopilot path could not be released. Retry Stop autopilot." : result;
 +	}
 +	void ClearCaptainFlightOrders(const char* reason)
@@ -18217,7 +18293,7 @@ index 376e2bd..96ebd40 100644
 +		g_captainLandingDetail.clear();
 +		g_captainPadChecks = 0;
 +		Ui::ClearCaptainCommand();
-+		if (active || removed) REX::INFO("captain 0.5.28: pending orders/checks cleared: {}", reason);
++		if (active || removed) REX::INFO("captain 0.5.28.1: pending orders/checks cleared: {}", reason);
 +	}
  
  	// last successful open / close; the next one waits until its animation is over
@@ -18284,10 +18360,10 @@ index 376e2bd..96ebd40 100644
 +		++g_captainThrottleDispatches;
 +		if (g_captainThrottleDispatches == 1) {
 +			g_captainThrottleDetail = "Holding " + std::to_string(order.percent) + "%";
-+			REX::INFO("captain 0.5.28: THROTTLE hold started ship={:08X} target={}pct interval=500ms", order.ship, order.percent);
++			REX::INFO("captain 0.5.28.1: THROTTLE hold started ship={:08X} target={}pct interval=500ms", order.ship, order.percent);
 +			Stats::HudNotify("Throttle hold: " + std::to_string(order.percent) + "%.");
 +		} else if (g_captainThrottleDispatches % 60 == 0) {
-+			REX::INFO("captain 0.5.28: THROTTLE hold ongoing ship={:08X} target={}pct updates={}", order.ship, order.percent, g_captainThrottleDispatches);
++			REX::INFO("captain 0.5.28.1: THROTTLE hold ongoing ship={:08X} target={}pct updates={}", order.ship, order.percent, g_captainThrottleDispatches);
 +		}
 +	}
 +
@@ -18337,10 +18413,10 @@ index 376e2bd..96ebd40 100644
 +			++g_captainPatrolLegs;
 +			g_captainPatrolDetail = "Patrolling";
 +			if (g_captainPatrolLegs == 1) {
-+				REX::INFO("captain 0.5.28: PATROL started ship={:08X} radius=2500-space-units speed=0.5", order.ship);
++				REX::INFO("captain 0.5.28.1: PATROL started ship={:08X} radius=2500-space-units speed=0.5", order.ship);
 +				Stats::HudNotify("Local patrol started.");
 +			} else if (order.waypoint == 0) {
-+				REX::INFO("captain 0.5.28: PATROL lap {} ship={:08X}", g_captainPatrol.Laps() + 1, order.ship);
++				REX::INFO("captain 0.5.28.1: PATROL lap {} ship={:08X}", g_captainPatrol.Laps() + 1, order.ship);
 +			}
 +		}
 +		const auto result = g_captainPatrol.TickDistance(Context::Ready, order.ship, order.star, epoch,
@@ -18381,7 +18457,7 @@ index 376e2bd..96ebd40 100644
 +		next = now + std::chrono::milliseconds(500);
 +		const auto error = Stats::CaptainPollFollow();
 +		if (!error.empty()) {
-+			REX::INFO("captain 0.5.28: autopilot result: {}", error);
++			REX::INFO("captain 0.5.28.1: autopilot result: {}", error);
 +			Stats::HudNotify(error);
 +		}
 +	}
@@ -18405,14 +18481,14 @@ index 376e2bd..96ebd40 100644
 +		if (!CaptainOrderCurrent(g_captainUndockWatch.Epoch())) { g_captainUndockWatch.Reset(); return; }
 +		const auto result = g_captainUndockWatch.Observe(observation, g_captainLoadEpoch.load(std::memory_order_acquire), now);
 +		if (result == CaptainUndock::Result::Confirmed) {
-+			REX::INFO("captain 0.5.28: UNDOCK observed ship {:08X} undocked (3 stable samples)", ship);
++			REX::INFO("captain 0.5.28.1: UNDOCK observed ship {:08X} undocked (3 stable samples)", ship);
 +			const auto clearance = Stats::CaptainStartUndockClearance(ship, undockEpoch, CaptainOrderCurrent);
 +			if (!clearance.empty()) {
-+				REX::INFO("captain 0.5.28: undock clearance not started: {}", clearance);
++				REX::INFO("captain 0.5.28.1: undock clearance not started: {}", clearance);
 +				Stats::HudNotify("Home ship is undocked.");
 +			} else Stats::HudNotify("Home ship is undocked. Clearing the dock.");
 +		} else if (result == CaptainUndock::Result::TimedOut) {
-+			REX::WARN("captain 0.5.28: UNDOCK not confirmed within 60 seconds");
++			REX::WARN("captain 0.5.28.1: UNDOCK not confirmed within 60 seconds");
 +			if (!GameMenuOpen()) Stats::HudNotify("Undock was not confirmed.");
 +		}
 +	}
@@ -18421,8 +18497,8 @@ index 376e2bd..96ebd40 100644
 +	{
 +		if (g_captainLoadingSave.load(std::memory_order_acquire) || GameMenuOpen()) return;
 +		const auto state = Stats::CaptainReadCruiseState();
-+		if (state.available) REX::INFO("captain 0.5.28: PAD cruise {} open={} active={} course={:08X}", phase, g_open, state.active, state.course);
-+		else REX::INFO("captain 0.5.28: PAD cruise {} status unavailable", phase);
++		if (state.available) REX::INFO("captain 0.5.28.1: PAD cruise {} open={} active={} course={:08X}", phase, g_open, state.active, state.course);
++		else REX::INFO("captain 0.5.28.1: PAD cruise {} status unavailable", phase);
 +	}
 +	void ObserveCaptainPadCruise()
 +	{
@@ -18449,7 +18525,7 @@ index 376e2bd..96ebd40 100644
 +			if (GameMenuOpen() || g_captainLoadingSave.load(std::memory_order_acquire)) detail = "game menu or save load active";
 +			else state = Stats::CaptainObserveTakeoff(ship, detail);
 +			if (detail != g_captainTakeoffLastDetail) {
-+				REX::INFO("captain 0.5.28: TAKEOFF observation ship={:08X}: {}", ship, detail);
++				REX::INFO("captain 0.5.28.1: TAKEOFF observation ship={:08X}: {}", ship, detail);
 +				g_captainTakeoffLastDetail = std::move(detail);
 +			}
 +		}
@@ -18458,18 +18534,18 @@ index 376e2bd..96ebd40 100644
 +		if (!CaptainOrderCurrent(g_captainTakeoffWatch.Epoch())) {
 +			g_captainTakeoffWatch.Reset();
 +			g_captainTakeoffLastDetail.clear();
-+			REX::INFO("captain 0.5.28: TAKEOFF observation cancelled during save load");
++			REX::INFO("captain 0.5.28.1: TAKEOFF observation cancelled during save load");
 +			return;
 +		}
 +		const auto result = g_captainTakeoffWatch.Observe(state, g_captainLoadEpoch.load(std::memory_order_acquire), now);
 +		if (result == CaptainTakeoff::Result::Confirmed) {
-+			REX::INFO("captain 0.5.28: TAKEOFF observed home ship {:08X} in space (3 stable samples)", ship);
++			REX::INFO("captain 0.5.28.1: TAKEOFF observed home ship {:08X} in space (3 stable samples)", ship);
 +			Stats::HudNotify("Home ship is now in space.");
 +		} else if (result == CaptainTakeoff::Result::TimedOut) {
-+			REX::WARN("captain 0.5.28: TAKEOFF not confirmed within 60 seconds; last observation: {}", g_captainTakeoffLastDetail);
++			REX::WARN("captain 0.5.28.1: TAKEOFF not confirmed within 60 seconds; last observation: {}", g_captainTakeoffLastDetail);
 +			if (!GameMenuOpen()) Stats::HudNotify("Takeoff was not confirmed.");
 +		} else if (result == CaptainTakeoff::Result::Cancelled) {
-+			REX::INFO("captain 0.5.28: TAKEOFF observation cancelled (save or ship context changed)");
++			REX::INFO("captain 0.5.28.1: TAKEOFF observation cancelled (save or ship context changed)");
 +		}
 +	}
 +
@@ -18623,12 +18699,12 @@ index 376e2bd..96ebd40 100644
 +		BlockGameInput(true);
 +		if (!g_inputBlocked) {
 +			ResetPhonePresentation();
-+			REX::WARN("captain 0.5.28: monitor input layer unavailable");
++			REX::WARN("captain 0.5.28.1: monitor input layer unavailable");
 +			return false;
 +		}
 +		Screen::SetActive(true);
 +		if (!CaptainOrderCurrent(focus.context)) { ResetPhonePresentation(); return false; }
-+		REX::INFO("captain 0.5.28: monitor opened ref={:08X} range={:.2f}m", focus.reference, focus.distance);
++		REX::INFO("captain 0.5.28.1: monitor opened ref={:08X} range={:.2f}m", focus.reference, focus.distance);
 +		return true;
 +	}
 +
@@ -18649,7 +18725,7 @@ index 376e2bd..96ebd40 100644
 +			const auto focus = CaptainMonitor::Capture(epoch, CaptainOrderCurrent);
 +			if (g_monitorOpen) {
 +				if (!focus.available || !focus.focused || MonitorKey(focus) != MonitorKey(g_monitorSnapshot)) {
-+					REX::INFO("captain 0.5.28: monitor focus ended");
++					REX::INFO("captain 0.5.28.1: monitor focus ended");
 +					ResetPhonePresentation();
 +				}
 +			} else if (g_monitorFocus.Ready(focus.available, MonitorKey(focus), now)) {
@@ -18662,7 +18738,7 @@ index 376e2bd..96ebd40 100644
 +		if (!g_monitorFrames.Observe(frame, framePending, now)) {
 +			ResetPhonePresentation();
 +			Stats::HudNotify("Panel screen did not update. Controls restored; see PhoneTest.log.");
-+			REX::WARN("captain 0.5.28: monitor texture update timed out");
++			REX::WARN("captain 0.5.28.1: monitor texture update timed out");
 +			return;
 +		}
 +		g_monitorReady = g_monitorFrames.Ready();
@@ -18672,7 +18748,7 @@ index 376e2bd..96ebd40 100644
 +	void LogCaptainTabletPose(const char* operation, const CaptainTabletPose::Result& result)
 +	{
 +		if (result.outcome == CaptainTabletPose::Outcome::None) return;
-+		REX::INFO("captain 0.5.28: third-person tablet {} outcome={} dispatched={} nativeAccepted={} partial={}->{}: {}",
++		REX::INFO("captain 0.5.28.1: third-person tablet {} outcome={} dispatched={} nativeAccepted={} partial={}->{}: {}",
 +			operation, static_cast<unsigned>(result.outcome), result.dispatched, result.nativeAccepted,
 +			result.before, result.after, result.detail);
 +	}
@@ -18858,7 +18934,7 @@ index 376e2bd..96ebd40 100644
 +		if (g_monitorOpen && a_b.formID != 0x0001901F) {
 +			ResetPhonePresentation();
 +			g_lastCloseWasHud = true;
-+			REX::INFO("captain 0.5.28: monitor closed");
++			REX::INFO("captain 0.5.28.1: monitor closed");
 +			return true;
 +		}
 +		if (g_hudOpen && a_b.formID != 0x0001901F) {
@@ -19032,7 +19108,7 @@ index 376e2bd..96ebd40 100644
 +		g_captainLandingQueued = true; g_captainLandingReopen = false;
 +		g_captainLandingDetail = action == CaptainLandingAction::Prepare ? "Reading surface destinations…" : "Preparing landing destination…";
 +		g_steps.push_back({std::chrono::steady_clock::now() + PhoneCloseDelay(std::chrono::milliseconds(2500)), kStepCaptainLanding});
-+		REX::INFO("captain 0.5.28: LAND queued mode={} home={:08X} planet={:08X} marker={:08X}",
++		REX::INFO("captain 0.5.28.1: LAND queued mode={} home={:08X} planet={:08X} marker={:08X}",
 +			static_cast<unsigned>(action), requested.home, requested.planet, handle);
 +		return {};
 +	}
@@ -19043,7 +19119,7 @@ index 376e2bd..96ebd40 100644
 +		if (const auto result = CaptainLanding::TakeResult()) {
 +			g_captainLandingPendingResult = false;
 +			g_captainLandingDetail = result->message;
-+			REX::INFO("captain 0.5.28: LAND result={} home={:08X} planet={:08X}: {}",
++			REX::INFO("captain 0.5.28.1: LAND result={} home={:08X} planet={:08X}: {}",
 +				static_cast<unsigned>(result->kind), result->target.home, result->target.planet, result->message);
 +			if (!result->message.empty() && CaptainOrderCurrent(g_captainLandingEpoch)) Stats::HudNotify(result->message);
 +			g_captainLandingReopen = result->reopenTablet && !g_open && CaptainOrderCurrent(g_captainLandingEpoch) &&
@@ -19069,7 +19145,7 @@ index 376e2bd..96ebd40 100644
 +			if (g_captainLandingDetail.empty() || g_captainLandingDetail == "Preparing landing destination…" ||
 +				g_captainLandingDetail == "Reading surface destinations…")
 +				g_captainLandingDetail = "Landing request interrupted. Open Landing to try again.";
-+			REX::INFO("captain 0.5.28: LAND interrupted: {}", g_captainLandingDetail);
++			REX::INFO("captain 0.5.28.1: LAND interrupted: {}", g_captainLandingDetail);
 +			if (CaptainOrderCurrent(g_captainLandingEpoch)) Stats::HudNotify(g_captainLandingDetail);
 +		}
 +		if (!g_captainLandingReopen) return;
@@ -19181,7 +19257,7 @@ index 376e2bd..96ebd40 100644
 +			const auto request=g_captainFuelQuote.request;g_captainFuelQuote={};
 +			const auto result=CaptainFuel::ExecutePurchase(request,CaptainOrderCurrent);
 +			g_captainFuelDetail=result.message;
-+			REX::INFO("captain 0.5.28: fuel purchase success={}: {}",result.success,result.message);
++			REX::INFO("captain 0.5.28.1: fuel purchase success={}: {}",result.success,result.message);
 +			return {Web::Paragraph(result.message),back()};
 +		}
 +		return error("Unknown fuel action.");
@@ -19377,7 +19453,7 @@ index 376e2bd..96ebd40 100644
 +			const bool clicked = Ui::TakeCaptainCommand(a_id);
 +			const auto fail = [&](const std::string& error) -> std::vector<Web::Block> {
 +				g_captainLandingDetail = error;
-+				REX::INFO("captain 0.5.28: LAND refused: {}", error);
++				REX::INFO("captain 0.5.28.1: LAND refused: {}", error);
 +				if (!g_open) Stats::HudNotify(error);
 +				return {Web::Paragraph(error), Web::Link("Back to Landing", "@cc:landing-list"), Web::Link("Back to Captain", "home")};
 +			};
@@ -19479,7 +19555,7 @@ index 376e2bd..96ebd40 100644
 +			g_captainContactCommand=a_id; g_captainContactTarget=target;
 +			g_captainContactShip=ship; g_captainContactEpoch=epoch;
 +			g_steps.push_back({std::chrono::steady_clock::now()+PhoneCloseDelay(std::chrono::milliseconds(2500)),kStepCaptainContact});
-+			REX::INFO("captain 0.5.28: contact route queued ship={:08X} system={:08X} marker={:08X} type={} epoch={}",ship,target.system,target.id,target.bodyType,epoch);
++			REX::INFO("captain 0.5.28.1: contact route queued ship={:08X} system={:08X} marker={:08X} type={} epoch={}",ship,target.system,target.id,target.bodyType,epoch);
 +			return {Web::Paragraph("Refreshing the contact, then opening normal travel confirmation.")};
 +		}
 +		if (a_id == "@cc:takeoff-go") {
@@ -19499,7 +19575,7 @@ index 376e2bd..96ebd40 100644
 +			g_captainTakeoffShip=ship;
 +			g_captainTakeoffEpoch=epoch;
 +			g_steps.push_back({std::chrono::steady_clock::now()+PhoneCloseDelay(std::chrono::milliseconds(2500)),kStepCaptainTakeoff});
-+			REX::INFO("captain 0.5.28: takeoff queued ship={:08X} epoch={}",ship,epoch);
++			REX::INFO("captain 0.5.28.1: takeoff queued ship={:08X} epoch={}",ship,epoch);
 +			return {Web::Paragraph("Takeoff request queued.")};
 +		}
 +		if (a_id == "@cc:undock-go") {
@@ -19517,7 +19593,7 @@ index 376e2bd..96ebd40 100644
 +			Stats::CaptainEndContactCruiseWatch("Cruise monitoring ended for another flight order.");
 +			g_captainUndockShip = ship; g_captainUndockEpoch = epoch;
 +			g_steps.push_back({std::chrono::steady_clock::now() + PhoneCloseDelay(std::chrono::milliseconds(2500)), kStepCaptainUndock});
-+			REX::INFO("captain 0.5.28: instant undock queued ship={:08X} epoch={}", ship, epoch);
++			REX::INFO("captain 0.5.28.1: instant undock queued ship={:08X} epoch={}", ship, epoch);
 +			return {Web::Paragraph("Instant undock queued.")};
 +		}
 +		if (a_id == "@cc:patrol-go") {
@@ -19530,12 +19606,12 @@ index 376e2bd..96ebd40 100644
 +			const auto error = Stats::CaptainCheckPatrol(ship, star);
 +			if (!error.empty()) {
 +				g_captainPatrolDetail = error;
-+				REX::INFO("captain 0.5.28: PATROL start refused: {}", error);
++				REX::INFO("captain 0.5.28.1: PATROL start refused: {}", error);
 +				return {Web::Paragraph(error), Web::Link("Back to patrol", "patrol")};
 +			}
 +			if (!Perform(kBindings[1])) {
 +				g_captainPatrolDetail = "Phone close refused; patrol cancelled.";
-+				REX::INFO("captain 0.5.28: PATROL start refused: {}", g_captainPatrolDetail);
++				REX::INFO("captain 0.5.28.1: PATROL start refused: {}", g_captainPatrolDetail);
 +				return {Web::Paragraph(g_captainPatrolDetail), Web::Link("Back to patrol", "patrol")};
 +			}
 +			if (!CaptainOrderCurrent(epoch) || save != Stats::CaptainPatrolSaveSerial()) return {Web::Paragraph("Save changed; patrol cancelled.")};
@@ -19546,7 +19622,7 @@ index 376e2bd..96ebd40 100644
 +			g_captainPatrolEpoch = epoch; g_captainPatrolQueuedSave = save;
 +			g_captainPatrolDetail = "Queued";
 +			g_steps.push_back({std::chrono::steady_clock::now() + PhoneCloseDelay(std::chrono::milliseconds(2500)), kStepCaptainPatrol});
-+			REX::INFO("captain 0.5.28: PATROL queued ship={:08X} epoch={} save={}", ship, epoch, save);
++			REX::INFO("captain 0.5.28.1: PATROL queued ship={:08X} epoch={} save={}", ship, epoch, save);
 +			return {Web::Paragraph("Local patrol queued.")};
 +		}
 +		if (a_id.rfind("@cc:throttle-go:",0)==0) {
@@ -19567,7 +19643,7 @@ index 376e2bd..96ebd40 100644
 +			g_captainThrottleShip=ship; g_captainThrottleStar=star; g_captainThrottlePercent=percent;
 +			g_captainThrottleEpoch=epoch;
 +			g_steps.push_back({std::chrono::steady_clock::now()+PhoneCloseDelay(std::chrono::milliseconds(2500)),kStepCaptainThrottle});
-+			REX::INFO("captain 0.5.28: throttle queued ship={:08X} target={}pct",ship,percent);
++			REX::INFO("captain 0.5.28.1: throttle queued ship={:08X} target={}pct",ship,percent);
 +			return {Web::Paragraph("Throttle hold queued.")};
 +		}
 +		if (a_id == "@cc:ftl-list") return Stats::CaptainFtlList();
@@ -19714,7 +19790,7 @@ index 376e2bd..96ebd40 100644
 +		Ui::SetMonitorMode(false);
 +		LoadScreenOptions();
 +		g_monitorRefresh.Complete(updated, now);
-+		REX::INFO("captain 0.5.28: idle monitor context snapshot ship={:08X} state={} updated={}",
++		REX::INFO("captain 0.5.28.1: idle monitor context snapshot ship={:08X} state={} updated={}",
 +			state.ship, CaptainMonitorPolicy::PlaceName(state.place), updated);
 +	}
 +
@@ -19828,7 +19904,7 @@ index 376e2bd..96ebd40 100644
 +				g_captainLandingQueued = g_captainLandingPendingResult = g_captainLandingReopen = false;
 +				g_captainLandingDetail = unsent ? "Landing cancelled before dispatch because the game saved. Choose the destination again when ready." :
 +					"Saving interrupted the tablet landing request. If travel has already begun, the game can still complete it.";
-+				REX::INFO("captain 0.5.28: LAND save interruption before_dispatch={}", unsent);
++				REX::INFO("captain 0.5.28.1: LAND save interruption before_dispatch={}", unsent);
 +				Stats::HudNotify(g_captainLandingDetail);
 +			}
 +			g_captainPatrolSeenSave = patrolSave;
@@ -19852,7 +19928,7 @@ index 376e2bd..96ebd40 100644
 +		}
 +		Quests::TickCatalogue();
 +		if (const auto result=CaptainContacts::TakeTravelResult(); !result.empty()) {
-+			REX::INFO("captain 0.5.28: contact route result: {}",result);
++			REX::INFO("captain 0.5.28.1: contact route result: {}",result);
 +			Stats::HudNotify(result);
 +		}
 +		TickCaptainLanding();
@@ -19864,7 +19940,7 @@ index 376e2bd..96ebd40 100644
 +			nextCruiseObservation = now + std::chrono::milliseconds(500);
 +			const auto observation = Stats::CaptainPollContactCruise();
 +			if (observation.changed && !observation.detail.empty()) {
-+				REX::INFO("captain 0.5.28: station Cruise observation finished={}: {}", observation.finished, observation.detail);
++				REX::INFO("captain 0.5.28.1: station Cruise observation finished={}: {}", observation.finished, observation.detail);
 +				if (observation.finished) Stats::HudNotify(observation.detail);
 +			}
 +		}
@@ -19999,19 +20075,19 @@ index 376e2bd..96ebd40 100644
 +				std::string error;
 +				if(g_open || GameMenuOpen(true))error="Conversation cancelled because another menu is open.";
 +				else error=CaptainFollowers::ExecuteTalk(request,CaptainOrderCurrent);
-+				REX::INFO("captain 0.5.28: follower talk actor={:08X}: {}",request.id,error.empty()?"activation accepted":error);
++				REX::INFO("captain 0.5.28.1: follower talk actor={:08X}: {}",request.id,error.empty()?"activation accepted":error);
 +				if(!error.empty())Stats::HudNotify(error);
 +			} else if (b == kStepCaptainGroup) {
 +				const auto request=g_captainGroupRequest;g_captainGroupRequest={};
 +				const auto detail=(g_open || GameMenuOpen(true)) ? std::string("Group order cancelled because another menu is open.") :
 +					CaptainFollowers::ExecuteGroupOrder(request,CaptainOrderCurrent);
-+				REX::INFO("captain 0.5.28: crew group order: {}",detail);
++				REX::INFO("captain 0.5.28.1: crew group order: {}",detail);
 +				if(!detail.empty())Stats::HudNotify(detail);
 +			} else if (b == kStepCaptainFuel) {
 +				const auto request=g_captainFuelRequest;g_captainFuelRequest={};
 +				if(g_open || GameMenuOpen(true))g_captainFuelDetail="Refuelling cancelled because another menu is open.";
 +				else g_captainFuelDetail=CaptainFuel::ExecuteRefuel(request,CaptainOrderCurrent).message;
-+				REX::INFO("captain 0.5.28: refuel: {}",g_captainFuelDetail);
++				REX::INFO("captain 0.5.28.1: refuel: {}",g_captainFuelDetail);
 +				if(!g_captainFuelDetail.empty())Stats::HudNotify(g_captainFuelDetail);
 +			} else if (b == kStepCaptainTakeoff) {
 +				const auto ship=g_captainTakeoffShip;
@@ -20021,12 +20097,12 @@ index 376e2bd..96ebd40 100644
 +				const auto error = (!ship || g_open || GameMenuOpen()) ? std::string("Phone or game menu is open; takeoff cancelled.") :
 +				                   !CaptainOrderCurrent(orderEpoch) ? std::string("Save changed; takeoff cancelled.") :
 +				                   Stats::CaptainExecuteTakeoff(ship,orderEpoch,CaptainOrderCurrent);
-+				if (!error.empty()) { REX::INFO("captain 0.5.28: takeoff refused: {}",error); Stats::HudNotify(error); }
++				if (!error.empty()) { REX::INFO("captain 0.5.28.1: takeoff refused: {}",error); Stats::HudNotify(error); }
 +				else if (CaptainOrderCurrent(orderEpoch)) {
 +					g_captainTakeoffLastDetail.clear();
 +					g_captainTakeoffWatch.Start(ship,orderEpoch,CaptainTakeoff::Clock::now());
 +					Stats::HudNotify("Takeoff requested. Checking ship state...");
-+				} else REX::INFO("captain 0.5.28: TAKEOFF observation not started; save changed during dispatch");
++				} else REX::INFO("captain 0.5.28.1: TAKEOFF observation not started; save changed during dispatch");
 +			} else if (b == kStepCaptainThrottle) {
 +				const auto ship=g_captainThrottleShip, star=g_captainThrottleStar;
 +				const auto percent=g_captainThrottlePercent;
@@ -20054,7 +20130,7 @@ index 376e2bd..96ebd40 100644
 +				const auto error=(!ship || g_open || GameMenuOpen()) ? std::string("Phone or game menu is open; undock cancelled.") :
 +				                 !CaptainOrderCurrent(orderEpoch) ? std::string("Save changed; undock cancelled.") :
 +				                 Stats::CaptainExecuteUndock(ship,orderEpoch,CaptainOrderCurrent);
-+				if (!error.empty()) { REX::INFO("captain 0.5.28: undock refused: {}",error); Stats::HudNotify(error); }
++				if (!error.empty()) { REX::INFO("captain 0.5.28.1: undock refused: {}",error); Stats::HudNotify(error); }
 +				else if (CaptainOrderCurrent(orderEpoch)) {
 +					g_captainUndockWatch.Start(ship,orderEpoch,CaptainUndock::Clock::now());
 +					Stats::HudNotify("Undock requested. Checking ship state...");
@@ -20064,7 +20140,7 @@ index 376e2bd..96ebd40 100644
 +				const auto orderEpoch = g_captainPatrolEpoch, save = g_captainPatrolQueuedSave;
 +				g_captainPatrolShip = g_captainPatrolStar = 0;
 +				g_captainPatrolEpoch = g_captainPatrolQueuedSave = 0;
-+				REX::INFO("captain 0.5.28: PATROL dispatch ship={:08X} star={:08X} epoch={} save={}", ship, star, orderEpoch, save);
++				REX::INFO("captain 0.5.28.1: PATROL dispatch ship={:08X} star={:08X} epoch={} save={}", ship, star, orderEpoch, save);
 +				std::string error;
 +				if (!ship || !star || g_open || GameMenuOpen()) error = "Phone or game menu is open; patrol cancelled.";
 +				else if (!CaptainOrderCurrent(orderEpoch)) error = "Save changed; patrol cancelled.";
@@ -20082,7 +20158,7 @@ index 376e2bd..96ebd40 100644
 +					}
 +				}
 +				if (!error.empty()) {
-+					REX::INFO("captain 0.5.28: PATROL start failed ship={:08X}: {}", ship, error);
++					REX::INFO("captain 0.5.28.1: PATROL start failed ship={:08X}: {}", ship, error);
 +					StopCaptainPatrol(CaptainPatrol::StopReason::FlightUnavailable, error);
 +					Stats::HudNotify(error);
 +				}
@@ -20116,7 +20192,7 @@ index 376e2bd..96ebd40 100644
 +				}
 +				if (!error.empty()) {
 +					g_captainLandingDetail = error;
-+					REX::INFO("captain 0.5.28: LAND dispatch refused: {}", error);
++					REX::INFO("captain 0.5.28.1: LAND dispatch refused: {}", error);
 +					Stats::HudNotify(error);
 +				}
 +			} else if (b == kStepCaptainVessel) {
@@ -20131,10 +20207,10 @@ index 376e2bd..96ebd40 100644
 +				else if (!CaptainContacts::ContextCurrent(request.target.contextEpoch)) error = "Ship or system changed; vessel command cancelled.";
 +				else error = Stats::CaptainExecuteVesselCommand(request, message);
 +				if (!error.empty()) {
-+					REX::INFO("captain 0.5.28: vessel command refused: {}", error);
++					REX::INFO("captain 0.5.28.1: vessel command refused: {}", error);
 +					Stats::HudNotify(error);
 +				} else if (CaptainOrderCurrent(orderEpoch)) {
-+					REX::INFO("captain 0.5.28: vessel request submitted target={:08X}: {}", request.target.id, message);
++					REX::INFO("captain 0.5.28.1: vessel request submitted target={:08X}: {}", request.target.id, message);
 +					Stats::HudNotify(message.empty() ? "Vessel command submitted." : message);
 +				}
 +			} else if (b == kStepCaptainContactCruise) {
@@ -20158,7 +20234,7 @@ index 376e2bd..96ebd40 100644
 +				if (result.state == CaptainContactCruise::State::Waiting) {
 +					g_steps.push_back({std::chrono::steady_clock::now() + std::chrono::milliseconds(500), kStepCaptainContactCruise});
 +				} else {
-+					REX::INFO("captain 0.5.28: station Cruise confirmed={}: {}", result.state == CaptainContactCruise::State::Confirmed, result.detail);
++					REX::INFO("captain 0.5.28.1: station Cruise confirmed={}: {}", result.state == CaptainContactCruise::State::Confirmed, result.detail);
 +					Stats::CaptainRecordContactCruiseResult(g_captainContactCruise, result);
 +					Stats::HudNotify(result.detail);
 +					g_captainContactCruise = {};
@@ -20196,10 +20272,10 @@ index 376e2bd..96ebd40 100644
 +					// Same stock show operation as Game.ShowGalaxyStarMapMenu.
 +					// The UI transaction waits for the actual movie, system and fresh marker.
 +					const auto queued=queue->AddMessage(RE::BSFixedString{"GalaxyStarMapMenu"},RE::UI_MESSAGE_TYPE::kShow);
-+					REX::INFO("captain 0.5.28: contact starmap show queued={} marker={:08X} type={}",queued,target.id,target.bodyType);
++					REX::INFO("captain 0.5.28.1: contact starmap show queued={} marker={:08X} type={}",queued,target.id,target.bodyType);
 +					Stats::HudNotify("Refreshing contact in the starmap. Confirm travel there.");
 +				} else {
-+					REX::INFO("captain 0.5.28: contact travel refused: {}",error);
++					REX::INFO("captain 0.5.28.1: contact travel refused: {}",error);
 +					Stats::HudNotify(error);
 +				}
 +			} else if (b == kStepCaptainJump) {
@@ -20362,7 +20438,7 @@ index 376e2bd..96ebd40 100644
 +			const bool groupGameplayReady = !g_open && !GameMenuOpen(true);
 +			const auto groupResult = CaptainFollowers::Tick(CaptainOrderCurrent, groupGameplayReady);
 +			if (!groupResult.empty()) {
-+				REX::INFO("captain 0.5.28: crew group result: {}", groupResult);
++				REX::INFO("captain 0.5.28.1: crew group result: {}", groupResult);
 +				if (groupGameplayReady) Stats::HudNotify(groupResult);
 +			}
 +		}
@@ -20446,7 +20522,6 @@ index 376e2bd..96ebd40 100644
  		REX::ERROR("could not register for SFSE messages");
  	}
 diff --git a/plugin/src/quests.cpp b/plugin/src/quests.cpp
-index 529cbcf..ae70f29 100644
 --- a/plugin/src/quests.cpp
 +++ b/plugin/src/quests.cpp
 @@ -12,17 +12,108 @@
@@ -20512,7 +20587,7 @@ index 529cbcf..ae70f29 100644
 +			       REL::ID(47496).address() == base + 0x5E3E30 &&
 +			       REL::ID(67657).address() == base + 0xCA6EA0 &&
 +			       REL::ID(36345).address() == base + 0x2D31D0;
-+			if (!match) REX::ERROR("captain 0.5.28: quest runtime layout unavailable; quest reads disabled");
++			if (!match) REX::ERROR("captain 0.5.28.1: quest runtime layout unavailable; quest reads disabled");
 +			return match;
 +		}();
 +		return supported;
@@ -20704,11 +20779,11 @@ index 529cbcf..ae70f29 100644
 +					catch (...) { CaptainQuestIndex::Catalogue failed; failed.rejected = 1; return failed; }
 +				});
 +				g_catalogueState = CatalogueState::kReadingFiles;
-+				REX::INFO("captain 0.5.28: building disk-only quest catalogue; no runtime form-table scan");
++				REX::INFO("captain 0.5.28.1: building disk-only quest catalogue; no runtime form-table scan");
 +			} catch (...) {
 +				g_catalogueProblem = "Could not start quest indexing. Check PhoneTest.log.";
 +				g_catalogueState = CatalogueState::kReady;
-+				REX::ERROR("captain 0.5.28: could not start quest catalogue worker");
++				REX::ERROR("captain 0.5.28.1: could not start quest catalogue worker");
 +			}
 +			return;
 +		}
@@ -20717,11 +20792,11 @@ index 529cbcf..ae70f29 100644
 +			try {
 +				auto catalogue = g_catalogueFuture.get();
 +				g_questEditorIDs.assign(catalogue.names.begin(), catalogue.names.end());
-+				REX::INFO("captain 0.5.28: quest disk catalogue: {} editor IDs from {} plugin files; {} unreadable/rejected files", g_questEditorIDs.size(), catalogue.files, catalogue.rejected);
++				REX::INFO("captain 0.5.28.1: quest disk catalogue: {} editor IDs from {} plugin files; {} unreadable/rejected files", g_questEditorIDs.size(), catalogue.files, catalogue.rejected);
 +			} catch (...) {
 +				g_catalogueProblem = "Could not read quest files. Check PhoneTest.log.";
 +				g_catalogueState = CatalogueState::kReady;
-+				REX::ERROR("captain 0.5.28: quest catalogue worker result failed");
++				REX::ERROR("captain 0.5.28.1: quest catalogue worker result failed");
 +				return;
 +			}
 +			g_catalogueState = CatalogueState::kResolving;
@@ -20735,7 +20810,7 @@ index 529cbcf..ae70f29 100644
 +		if (g_resolveCursor == g_questEditorIDs.size()) {
 +			if (g_questIDs.empty()) g_catalogueProblem = "Quest data is unavailable. Check PhoneTest.log.";
 +			g_catalogueState = CatalogueState::kReady;
-+			REX::INFO("captain 0.5.28: quests ready: {} loaded quest IDs resolved through engine lookup; raw form scan remains removed", g_questIDs.size());
++			REX::INFO("captain 0.5.28.1: quests ready: {} loaded quest IDs resolved through engine lookup; raw form scan remains removed", g_questIDs.size());
 +		}
 +	}
 +
@@ -21777,7 +21852,6 @@ index a7fe9d6..091c7c8 100644
  
  	// The direct queue the game submits most command lists to (AddRef'd; nullptr if none seen yet).
 diff --git a/plugin/src/stats.cpp b/plugin/src/stats.cpp
-index 13caedd..6e0c439 100644
 --- a/plugin/src/stats.cpp
 +++ b/plugin/src/stats.cpp
 @@ -15,23 +15,54 @@
@@ -22010,7 +22084,7 @@ index 13caedd..6e0c439 100644
 +			entered.push_back({id, std::move(name)});
 +		}
 +		if (!CaptainHistoryCurrent(&guard) || !captainHistory.SetMembership(guard.context, std::move(entered))) return false;
-+		REX::INFO("captain 0.5.28: HISTORY recovered character={:08X} current={:08X} currentEntered={} entered={} candidates={}",
++		REX::INFO("captain 0.5.28.1: HISTORY recovered character={:08X} current={:08X} currentEntered={} entered={} candidates={}",
 +			guard.character, std::uint32_t(guard.context), captainHistory.Contains(guard.context, std::uint32_t(guard.context)),
 +			native.entered.size(), candidates.size());
 +		return true;
@@ -22494,11 +22568,11 @@ index 13caedd..6e0c439 100644
 +			const auto* command = CaptainNamedForm("FTL_SeamlessCmd", 0x0A);
 +			float v = -1.0f, c = -1.0f;
 +			if (!CaptainReadAt(version, 0x48, v) || !CaptainReadAt(command, 0x48, c) || v != 11.0f || !std::isfinite(c)) {
-+				if (diagnostics) REX::INFO("captain 0.5.28: FTL guard version={} cmd={}", v, c);
++				if (diagnostics) REX::INFO("captain 0.5.28.1: FTL guard version={} cmd={}", v, c);
 +				return "Cruise blocked: FTL idle state unavailable.";
 +			}
 +			const auto permission = CaptainFTLGuard::Check(v, c, operation);
-+			if (diagnostics) REX::INFO("captain 0.5.28: FTL guard operation={} version={} cmd={} permission={}",
++			if (diagnostics) REX::INFO("captain 0.5.28.1: FTL guard operation={} version={} cmd={} permission={}",
 +				operation == CaptainFTLGuard::Operation::Power ? "power" : "flight", v, c, int(permission));
 +			if (permission == CaptainFTLGuard::Permission::Unavailable) return "Cruise blocked: FTL state unavailable.";
 +			if (permission == CaptainFTLGuard::Permission::Blocked) return "Cruise blocked: FTL bridge command = " + std::to_string(c);
@@ -22527,7 +22601,7 @@ index 13caedd..6e0c439 100644
 +		float initiated = -99.0f, calculating = -99.0f;
 +		const bool initOk = CaptainNativeGravValue(ship, init, initiated);
 +		const bool calcOk = calc && CaptainNativeGravValue(ship, calc, calculating);
-+		if (diagnostics) REX::INFO("captain 0.5.28: grav state ship={:08X} initiated={} calculation={} valid={}/{}", FormID(ship), initiated, calculating, initOk, calcOk);
++		if (diagnostics) REX::INFO("captain 0.5.28.1: grav state ship={:08X} initiated={} calculation={} valid={}/{}", FormID(ship), initiated, calculating, initOk, calcOk);
 +		if (!initOk) return "Cruise blocked: native grav initiated read unavailable.";
 +		if (initiated != 0.0f && initiated != -1.0f) return "Cruise blocked: grav initiated value = " + std::to_string(initiated);
 +		// Calculation is an optional diagnostic. Its raw value includes modifiers
@@ -22535,7 +22609,7 @@ index 13caedd..6e0c439 100644
 +		// unavailable calculation never substitutes for the native predicate.
 +		// The predicate also catches the animation interval when both AVs reset.
 +		const auto native = CaptainNativeGravState(ship, init);
-+		if (diagnostics) REX::INFO("captain 0.5.28: native grav state ship={:08X} available={} active={}",
++		if (diagnostics) REX::INFO("captain 0.5.28.1: native grav state ship={:08X} available={} active={}",
 +			FormID(ship), native != CaptainGravState::State::Unavailable, native == CaptainGravState::State::Active);
 +		if (native == CaptainGravState::State::Unavailable) return "Cruise blocked: native grav state unavailable.";
 +		if (native == CaptainGravState::State::Active) return "Cruise blocked: grav jump is in progress.";
@@ -22598,9 +22672,9 @@ index 13caedd..6e0c439 100644
 +		if (command.empty()) return "Takeoff: ship identity unavailable.";
 +		// Documented ship native through console CF; the user verified this route
 +		// aboard the landed home ship. CF does not return an acceptance/result value.
-+		REX::INFO("captain 0.5.28: TAKEOFF dispatch {}", command);
++		REX::INFO("captain 0.5.28.1: TAKEOFF dispatch {}", command);
 +		Console(command);
-+		REX::INFO("captain 0.5.28: TAKEOFF dispatched once; awaiting observed space state");
++		REX::INFO("captain 0.5.28.1: TAKEOFF dispatched once; awaiting observed space state");
 +		return {};
 +	}
 +	CaptainTakeoff::Observation CaptainObserveTakeoff(std::uint32_t expectedShip, std::string& detail)
@@ -22672,7 +22746,7 @@ index 13caedd..6e0c439 100644
 +		if (captainHistory.Dirty() && (changed || now >= captainHistoryNextWrite) && CaptainHistoryCurrent(&guard)) {
 +			captainHistoryWriteFailed = !captainHistory.Flush();
 +			captainHistoryNextWrite = now + std::chrono::seconds(10);
-+			REX::INFO("captain 0.5.28: HISTORY recent current={:08X} changed={} persisted={}", star, changed, !captainHistoryWriteFailed);
++			REX::INFO("captain 0.5.28.1: HISTORY recent current={:08X} changed={} persisted={}", star, changed, !captainHistoryWriteFailed);
 +		}
 +	}
 +	static bool CaptainFlightBindings()
@@ -22897,7 +22971,7 @@ index 13caedd..6e0c439 100644
 +		captainFollowMessage = message;
 +		captainFollowLastOutcome.clear();
 +		captainFollowTargetName = "Dock clearance";
-+		REX::INFO("captain 0.5.28: UNDOCK clearance queued ship={:08X}: {}", expectedShip, message);
++		REX::INFO("captain 0.5.28.1: UNDOCK clearance queued ship={:08X}: {}", expectedShip, message);
 +		return {};
 +	}
 +	bool CaptainFollowActive()
@@ -22963,7 +23037,7 @@ index 13caedd..6e0c439 100644
 +			captainFollowMessage = error;
 +			captainFollowLastOutcome = error.empty() ? "Autopilot stopped." : error;
 +			const auto& t = captainFollowOrder.telemetry;
-+			REX::INFO("captain 0.5.28: AUTOPILOT ended mode={} target={:08X} name={} cells={:08X}/{:08X} attached={} flags={:08X}: {}",
++			REX::INFO("captain 0.5.28.1: AUTOPILOT ended mode={} target={:08X} name={} cells={:08X}/{:08X} attached={} flags={:08X}: {}",
 +				static_cast<int>(priorMode), priorTarget, captainFollowTargetName, t.homeCellID, t.targetCellID, t.targetAttachState,
 +				t.targetReferenceFlags, captainFollowLastOutcome);
 +			if (!captainFollowOrder.active && !captainFollowOrder.cleanupPending) captainFollowSave = 0;
@@ -22981,7 +23055,7 @@ index 13caedd..6e0c439 100644
 +			lastTarget = captainFollowOrder.target.id;
 +			lastState = captainFollowOrder.state;
 +			const auto& t = captainFollowOrder.telemetry;
-+			REX::INFO("captain 0.5.28: AUTOPILOT mode={} target={:08X} name={} state={} distance={}m port={}m thrust={}m/s shipSpeed={}m/s targetSpeed={}m/s closing={}m/s motionValid={} path={} request={} refreshes={} pauses={} cells={:08X}/{:08X} targetReady={} attachment={}",
++			REX::INFO("captain 0.5.28.1: AUTOPILOT mode={} target={:08X} name={} state={} distance={}m port={}m thrust={}m/s shipSpeed={}m/s targetSpeed={}m/s closing={}m/s motionValid={} path={} request={} refreshes={} pauses={} cells={:08X}/{:08X} targetReady={} attachment={}",
 +				static_cast<int>(captainFollowOrder.mode), lastTarget, captainFollowTargetName, static_cast<int>(lastState), captainFollowOrder.distanceMeters,
 +				captainFollowOrder.approachDistanceMeters, captainFollowOrder.motion.commandedMetersPerSecond,
 +				t.shipSpeedMetersPerSecond, t.targetSpeedMetersPerSecond, t.closingMetersPerSecond,
@@ -23177,7 +23251,7 @@ index 13caedd..6e0c439 100644
 +	{
 +		const bool ready = CaptainFlightBindings() &&
 +			CaptainCruiseThrottle::Install(CaptainBase(), CaptainCruiseThrottleCurrent);
-+		REX::INFO("captain 0.5.28: native Cruise throttle input support ready={}", ready);
++		REX::INFO("captain 0.5.28.1: native Cruise throttle input support ready={}", ready);
 +	}
 +	std::string CaptainCheckContactTravel(const std::string& command, std::uint32_t& shipId,
 +	                                     CaptainContacts::TravelTarget& target)
@@ -23283,7 +23357,7 @@ index 13caedd..6e0c439 100644
 +		if (!stillCurrent || !stillCurrent(epoch)) return "Undock: save changed; order cancelled.";
 +		const auto command = CaptainUndock::Command(ship);
 +		if (command.empty()) return "Undock: ship identity unavailable.";
-+		REX::INFO("captain 0.5.28: UNDOCK dispatch once {}", command);
++		REX::INFO("captain 0.5.28.1: UNDOCK dispatch once {}", command);
 +		Console(command);
 +		return {};
 +	}
@@ -23533,7 +23607,7 @@ index 13caedd..6e0c439 100644
 +			if (CaptainFollowActive()) {
 +				bool released = false;
 +				const auto detail = CaptainStopFollow(false, &released, "Autopilot stopped for saving. Start it again when ready.");
-+				REX::INFO("captain 0.5.28: follow cleanup before serialization confirmed={}; {}", released, detail);
++				REX::INFO("captain 0.5.28.1: follow cleanup before serialization confirmed={}; {}", released, detail);
 +			}
 +		} catch (...) {
 +			// Follow failure must not skip the existing private-marker cleanup.
@@ -23543,7 +23617,7 @@ index 13caedd..6e0c439 100644
 +			std::lock_guard lock(captainPatrolMutex);
 +			const bool hadMarkers = captainPatrolMarkers.anchor || captainPatrolMarkers.waypoint;
 +			const auto detail = CaptainEndPatrolLocked(true);
-+			if (hadMarkers) REX::INFO("captain 0.5.28: PATROL cancelled before serialization; {}", detail.empty() ? "owned markers removed" : detail);
++			if (hadMarkers) REX::INFO("captain 0.5.28.1: PATROL cancelled before serialization; {}", detail.empty() ? "owned markers removed" : detail);
 +		} catch (...) {
 +			// Optional patrol bookkeeping must never suppress the player's save.
 +			captainPatrolSaveHookReady.store(false, std::memory_order_release);
@@ -23560,7 +23634,7 @@ index 13caedd..6e0c439 100644
 +		constexpr std::array<std::uint8_t, 5> original{0xE8, 0xCE, 0x01, 0x00, 0x00};
 +		if (!CaptainRuntime() || REL::ID(98623).address() != base + 0x183C830 ||
 +		    !CaptainRead(reinterpret_cast<const void*>(base + 0x183C65D), bytes) || bytes != original) {
-+			REX::WARN("captain 0.5.28: patrol unavailable; pre-save call is unsupported or already modified");
++			REX::WARN("captain 0.5.28.1: patrol unavailable; pre-save call is unsupported or already modified");
 +			return;
 +		}
 +		captainOriginalSave = reinterpret_cast<CaptainSaveFn>(base + 0x183C830);
@@ -23570,7 +23644,7 @@ index 13caedd..6e0c439 100644
 +			CaptainRead(reinterpret_cast<const void*>(base + 0x183C65D), captainPatrolSaveHookBytes) &&
 +			captainPatrolSaveHookBytes[0] == 0xE8 && captainPatrolSaveHookBytes != original;
 +		captainPatrolSaveHookReady.store(installed, std::memory_order_release);
-+		REX::INFO("captain 0.5.28: patrol pre-save cleanup hook ready={}", installed);
++		REX::INFO("captain 0.5.28.1: patrol pre-save cleanup hook ready={}", installed);
 +	}
 +	std::string CaptainCheckPatrol(std::uint32_t& shipId, std::uint32_t& star)
 +	{
@@ -23739,7 +23813,7 @@ index 13caedd..6e0c439 100644
 +				}
 +			}
 +		}
-+		REX::INFO("captain 0.5.28: power request expectedShip={:08X} component={} before={} delta={} result={}", expectedShip, name, before, delta, message);
++		REX::INFO("captain 0.5.28.1: power request expectedShip={:08X} component={} before={} delta={} result={}", expectedShip, name, before, delta, message);
 +		if (!stillCurrent(epoch)) return {Web::Paragraph("Power data changed; reopen Engineering.")};
 +		auto out = CaptainPowerStatus();
 +		out.push_back(Web::Note(message));
@@ -23784,7 +23858,7 @@ index 13caedd..6e0c439 100644
 +		auto* ship = CaptainAboard();
 +		const auto idleError = CaptainIdleError(ship);
 +		if (!idleError.empty()) {
-+			REX::INFO("captain 0.5.28: cruise gate ship={:08X} body={:08X} reason={}", ship ? FormID(ship) : 0u, body, idleError);
++			REX::INFO("captain 0.5.28.1: cruise gate ship={:08X} body={:08X} reason={}", ship ? FormID(ship) : 0u, body, idleError);
 +			return idleError;
 +		}
 +		shipId = FormID(ship); origin = CaptainStar(ship);
@@ -23838,7 +23912,7 @@ index 13caedd..6e0c439 100644
 +					if (!CaptainRead(reinterpret_cast<const void*>(CaptainCourseAddress()), cleared) || cleared) {
 +						error = "The previous Cruise course could not be cleared. Cruise was not started."; return -1;
 +					}
-+					REX::INFO("captain 0.5.28: CRUISE cleared inherited course {:08X} before starting {:08X}", inherited, body);
++					REX::INFO("captain 0.5.28.1: CRUISE cleared inherited course {:08X} before starting {:08X}", inherited, body);
 +				}
 +				error = CaptainCheckCruise(body, shipId, origin);
 +				if (!error.empty()) return -1;
@@ -23874,23 +23948,23 @@ index 13caedd..6e0c439 100644
 +	}
 +	std::vector<Web::Block> CaptainCruiseList(bool systemMap)
 +	{
-+		REX::INFO("captain 0.5.28: indexed local discovery begin map={}", systemMap);
++		REX::INFO("captain 0.5.28.1: indexed local discovery begin map={}", systemMap);
 +		auto* ship = CaptainAboard();
-+		REX::INFO("captain 0.5.28: aboard={}", ship != nullptr);
++		REX::INFO("captain 0.5.28.1: aboard={}", ship != nullptr);
 +		if (!ship) return {Web::Paragraph("Board your home ship in space."), Web::Link("Back to cruise", "cruise")};
 +		std::uint32_t currentBody=0;
 +		using BodyFn = std::uint32_t* (*)(std::uint32_t*, void*);
-+		REX::INFO("captain 0.5.28: resolving ship body");
++		REX::INFO("captain 0.5.28.1: resolving ship body");
 +		reinterpret_cast<BodyFn>(REL::ID(1015263).address())(&currentBody,ship);
-+		REX::INFO("captain 0.5.28: ship body={:08X}",currentBody);
++		REX::INFO("captain 0.5.28.1: ship body={:08X}",currentBody);
 +		const auto star = CaptainStarOf(currentBody);
-+		REX::INFO("captain 0.5.28: ship star={:08X}", star);
++		REX::INFO("captain 0.5.28.1: ship star={:08X}", star);
 +		if (!star || !CaptainValidStar(star)) return {Web::Paragraph("Current system unavailable."), Web::Link("Back to cruise", "cruise")};
 +		// Avoid scanning the live TESForm hash table, or resolving every planet through
 +		// native galaxy functions while a system transition may still be settling.
 +		const auto& index = CaptainBodyIndex();
 +		const auto& stars = CaptainStarIndex();
-+		REX::INFO("captain 0.5.28: master index bodies={} stars={}", index.size(), stars.size());
++		REX::INFO("captain 0.5.28.1: master index bodies={} stars={}", index.size(), stars.size());
 +		const auto it = stars.find(star);
 +		std::uint32_t numeric = 0;
 +		if (star == 0x5E5CBu) numeric = 0; // Sol: observed numeric system ID
@@ -23906,7 +23980,7 @@ index 13caedd..6e0c439 100644
 +			bodies.emplace_back(CaptainFormName(id),id);
 +		}
 +		std::sort(bodies.begin(), bodies.end());
-+		REX::INFO("captain 0.5.28: indexed list star={:08X} numeric={:08X} matched={}", star, numeric, bodies.size());
++		REX::INFO("captain 0.5.28.1: indexed list star={:08X} numeric={:08X} matched={}", star, numeric, bodies.size());
 +		std::vector<Web::Block> out{Web::Pair("Current system", CaptainFormName(star)), Web::Heading("Planets and moons")};
 +		const CaptainOrbits::Index* orbits = systemMap ? &index : nullptr;
 +		if (systemMap) {
@@ -23916,7 +23990,7 @@ index 13caedd..6e0c439 100644
 +				char hex[16]; std::snprintf(hex,sizeof(hex),"%08X",currentBody);
 +				out.push_back(Web::Pair("Current body target",std::string("@cc:cruise-go:")+hex));
 +			}
-+			REX::INFO("captain 0.5.28: current body candidate={:08X}",currentBody);
++			REX::INFO("captain 0.5.28.1: current body candidate={:08X}",currentBody);
 +		}
 +		for (const auto& [name, id] : bodies) {
 +			char hex[16]; std::snprintf(hex,sizeof(hex),"%08X",id);
@@ -24038,7 +24112,7 @@ index 13caedd..6e0c439 100644
 +		if (!status || status() != 3 || !GetModuleHandleW(L"FTLSeamless.dll")) return "FTL and RemoteGravJump automatic mode must be active.";
 +		const auto idleError = CaptainIdleError(ship);
 +		if (!idleError.empty()) {
-+			REX::INFO("captain 0.5.28: jump gate ship={:08X} reason={}", shipId, idleError);
++			REX::INFO("captain 0.5.28.1: jump gate ship={:08X} reason={}", shipId, idleError);
 +			return idleError;
 +		}
 +		if (reinterpret_cast<bool (*)()>(REL::ID(1016812).address())()) return "Disengage cruise first.";
@@ -24213,7 +24287,6 @@ index 419b596..46e703b 100644
  	// player level (0 if the player is not ready); used for the level-up message
  	int PlayerLevel();
 diff --git a/plugin/src/ui.cpp b/plugin/src/ui.cpp
-index f845d6b..34b6baf 100644
 --- a/plugin/src/ui.cpp
 +++ b/plugin/src/ui.cpp
 @@ -13,6 +13,10 @@
@@ -26637,7 +26710,7 @@ index f845d6b..34b6baf 100644
 +				g_webLinks.clear();
 +				g_sel.page = -1;
 +				CaptainRefreshHome();
-+				Log("captain 0.5.28: default landing page opened (flight controls and quests)");
++				Log("captain 0.5.28.1: default landing page opened (flight controls and quests)");
 +			} else {
 +				if (a_monitor) { g_state.page = kPlaceholderPage; g_state.openedApp = kAppCaptain; }
 +				Log("captain: default landing page unavailable (%s)", a_monitor ? "local monitor" : "app grid");
@@ -30777,10 +30850,10 @@ index 0000000..020cfc0
 +}
 diff --git a/plugin/test/fixtures/crew_groups_native.cpp b/plugin/test/fixtures/crew_groups_native.cpp
 new file mode 100644
-index 0000000..df1380a
+index 0000000..5afb5b3
 --- /dev/null
 +++ b/plugin/test/fixtures/crew_groups_native.cpp
-@@ -0,0 +1,304 @@
+@@ -0,0 +1,306 @@
 +
 +#include "capture.cpp"
 +#include <cstdio>
@@ -30939,6 +31012,7 @@ index 0000000..df1380a
 + reason=ready?"":"LIGA is not ready.";return ready;
 +}
 +bool Member(void* actor){auto it=Fixture::w->byPointer.find(actor);return it!=Fixture::w->byPointer.end()&&it->second->liga;}
++std::string RecruitmentStatus(void*,void*,std::uint64_t,Current){return "fixture invitation status";}
 +std::optional<int> State(void* actor){auto it=Fixture::w->byPointer.find(actor);return it==Fixture::w->byPointer.end()?std::optional<int>{}:it->second->orderState;}
 +std::shared_ptr<Completion> Submit(Action action,void* actor,void* player,std::uint64_t context,Current current,std::string& reason){
 + using namespace Fixture;Check(player==w->player&&current(context),"script submission uses current player/save");
@@ -30975,7 +31049,7 @@ index 0000000..df1380a
 + call.completion->state.store(1);
 +}
 +std::string Tick(bool ready=true){auto result=CaptainFollowers::Tick(Current,ready);Balanced();return result;}
-+void Flush(){for(unsigned i=0;i<30&&CaptainFollowers::batch;++i){Tick();if(!w->submitted.empty()&&w->submitted.back().completion->state.load()==0)Complete();}Check(!CaptainFollowers::batch,"batch eventually completes");}
++void Flush(){for(unsigned i=0;i<30&&CaptainFollowers::batch;++i){Tick();if(CaptainFollowers::batch && CaptainFollowers::batch->phase==CaptainFollowers::BatchPhase::ConfirmingInvite){CaptainFollowers::batch->membershipDeadline=CaptainFollowers::Clock::now();CaptainFollowers::batch->nextMembershipCheck=CaptainFollowers::Clock::now();}if(!w->submitted.empty()&&w->submitted.back().completion->state.load()==0)Complete();}Check(!CaptainFollowers::batch,"batch eventually completes");}
 +}
 +int RunLegacyRoster(){using namespace Fixture;using namespace CaptainFollowers;
 + {World world;Init(world);auto& a=New(0x100,"Sarah");Listed(a);auto r=Prepare();Check(ExecuteTalk(r,Fixture::Current).empty()&&w->activations==1,"one real activation accepted");Check(!ExecuteTalk(r,Fixture::Current).empty()&&w->activations==1,"replaying request cannot activate again");Balanced();}
@@ -31068,6 +31142,7 @@ index 0000000..df1380a
 +  Execute(2,Order::Follow);Flush();Check(actors[2]->recalls==1&&actors[2]->orderState==1,"chosen group is recalled");for(unsigned n:{0u,1u,3u})Check(!actors[n]->recalls&&actors[n]->orderState==15,"each other group stays untouched");
 + }
 + {World world;Init(world);EnableGroups();auto& a=New(0x100,"Remote recruit");a.loaded=false;a.following=false;Available(a);Assign(0x100,1);Execute(1,Order::Follow);Flush();Check(w->submitted.size()==3&&w->submitted[0].action==CaptainLiga::Action::Wake&&w->submitted[1].action==CaptainLiga::Action::Invite&&w->submitted[2].action==CaptainLiga::Action::Recall&&a.liga&&a.recalls==1,"remote crew is invited, verified and only then recalled");}
++ {World world;Init(world);EnableGroups();auto& a=New(0x100,"Delayed alias");a.loaded=false;a.following=false;Available(a);Assign(0x100,1);w->recruitAccepted=false;Execute(1,Order::Follow);Tick();Complete();Tick();Complete();Put(w->component.data(),0x20,std::uint32_t(0));Tick();Check(CaptainFollowers::batch&&CaptainFollowers::batch->phase==CaptainFollowers::BatchPhase::ConfirmingInvite&&w->submitted.size()==2,"void invitation return waits for membership");Tick();Check(w->submitted.size()==2,"no repeated invitation or premature recall");a.liga=true;CaptainFollowers::batch->nextMembershipCheck=CaptainFollowers::Clock::now();Tick();Check(w->submitted.size()==3&&w->submitted.back().action==CaptainLiga::Action::Recall,"late alias confirmation enables selected recall");Flush();Check(a.recalls==1,"delayed membership recall issued once");}
 + {World world;Init(world);EnableGroups();auto& a=New(0x100,"Remote recruit");a.loaded=false;a.following=false;Available(a);Assign(0x100,1);w->recruitAccepted=false;Execute(1,Order::Follow);Flush();Check(w->submitted.size()==2&&w->submitted.back().action==CaptainLiga::Action::Invite&&!a.liga&&!a.recalls,"declined remote invitation cannot cause recall");}
 + {World world;Init(world);EnableGroups();auto& a=New(0x100,"Remote LIGA");a.liga=true;a.loaded=false;Listed(a);Assign(0x100,0);Execute(0,Order::Follow);Tick();Complete();Tick();Check(w->submitted.back().action==CaptainLiga::Action::Recall,"recall queued");++w->epoch;Check(Tick(false).find("canceled")!=std::string::npos,"save change cancels pending recall batch");Complete();Tick();Check(w->submitted.size()==2&&!CaptainFollowers::batch,"late recall completion cannot start further work");}
 + {World world;Init(world);EnableGroups();auto& a=New(0x100,"Stopped remote LIGA");a.liga=true;Listed(a);Assign(0x100,0);Put(w->extra.data(),0x18,std::uint32_t(0));a.following=false;a.loaded=false;a.orderState=2;auto snap=Capture();Check(snap.groups[0].ready==1&&snap.entries[0].group==0,"saved identity resolves real remote LIGA member absent from active follower list");Execute(0,Order::Follow);Flush();Check(a.recalls==1,"stopped saved LIGA member can be called back");}
@@ -32668,10 +32743,10 @@ index 0000000..1bb3027
 +extern void* GetModuleHandleW(const wchar_t*);
 diff --git a/plugin/test/native_liga/test.cpp b/plugin/test/native_liga/test.cpp
 new file mode 100644
-index 0000000..14c2810
+index 0000000..6ac8110
 --- /dev/null
 +++ b/plugin/test/native_liga/test.cpp
-@@ -0,0 +1,264 @@
+@@ -0,0 +1,280 @@
 +#include "capture.cpp"
 +#include <cstdlib>
 +#include <iostream>
@@ -32697,16 +32772,18 @@ index 0000000..14c2810
 +    };
 +    struct World {
 +        bool supported=true,current=true,installed=true,playerMember=true,actorMember=true;
++        bool availableCompanion=true,availableCrew=false,inviteAny=false;
++        float companionAnger=0,eliteAnger=0;
 +        bool questBound=true,actorBound=true,available=true,wrongPlayer=false,wrongActor=false;
 +        bool accept=true,synchronous=false,cancelInDispatch=false,prefilledArguments=false;
 +        int scriptVersion=104,esmVersion=104;
 +        float followerState=1;
 +        unsigned nativeCalls=0,cancelAtNative=0,dispatchAttempts=0,submitted=0;
-+        Form quest,player,actor,faction,stateValue;
++        Form quest,player,actor,faction,stateValue,companionFaction,crewFaction,companionAngerValue,eliteAngerValue;
 +        std::array<std::uint8_t,0xF0> game{};
 +        std::array<std::uint8_t,0x90> vm{};
 +        std::array<std::uint8_t,0x68> parent{},type{};
-+        std::array<std::array<std::uintptr_t,3>,4> descriptors{};
++        std::array<std::array<std::uintptr_t,3>,5> descriptors{};
 +        std::vector<std::unique_ptr<std::array<std::uint8_t,160>>> pool;
 +        std::vector<Region> regions;
 +        Object questObject,playerObject,actorObject;
@@ -32757,14 +32834,21 @@ index 0000000..14c2810
 +        Check(local==0x809||local==0x89C,"only authored quest/faction forms resolved");
 +        return local==0x809?world->quest.Ptr():world->faction.Ptr();
 +    }
-+    void* Lookup(std::uint32_t id){Query();Check(id==0x344,"authored FollowerState actor value");return world->stateValue.Ptr();}
++    void* Lookup(std::uint32_t id){Query();switch(id){
++        case 0x344:return world->stateValue.Ptr();case 0xD875:return world->companionFaction.Ptr();
++        case 0x14314:return world->crewFaction.Ptr();case 0x2DA12:return world->companionAngerValue.Ptr();
++        case 0x6D17D:return world->eliteAngerValue.Ptr();default:Check(false,"only verified authored form IDs");return nullptr;}}
 +    bool Member(void* vm,std::uint32_t stack,void* actor,void* faction){
-+        Query();Check(!vm&&!stack&&faction==world->faction.Ptr(),"native faction membership ABI");
-+        return actor==world->player.Ptr()?world->playerMember:world->actorMember;
++        Query();Check(!vm&&!stack,"native faction membership ABI");
++        if(faction==world->companionFaction.Ptr()){Check(actor==world->actor.Ptr(),"availability checked for selected actor");return world->availableCompanion;}
++        if(faction==world->crewFaction.Ptr()){Check(actor==world->actor.Ptr(),"crew availability checked for selected actor");return world->availableCrew;}
++        Check(faction==world->faction.Ptr(),"exact faction");return actor==world->player.Ptr()?world->playerMember:world->actorMember;
 +    }
 +    float State(void* vm,std::uint32_t stack,void* actor,void* value){
-+        Query();Check(!vm&&!stack&&actor==world->actor.Ptr()&&value==world->stateValue.Ptr(),"live authored follower state ABI");
-+        return world->followerState;
++        Query();Check(!vm&&!stack&&actor==world->actor.Ptr(),"live authored actor-value ABI");
++        if(value==world->companionAngerValue.Ptr())return world->companionAnger;
++        if(value==world->eliteAngerValue.Ptr())return world->eliteAnger;
++        Check(value==world->stateValue.Ptr(),"exact FollowerState");return world->followerState;
 +    }
 +    bool Find(void* vm,std::uint64_t handle,const char* script,bool allowConst,ObjectPtr* out,bool exact){
 +        Query();Check(vm==world->vm.data()&&allowConst,"bound-object native ABI");
@@ -32780,6 +32864,7 @@ index 0000000..14c2810
 +        if(index==1)*out=std::int32_t(world->scriptVersion);
 +        else if(index==2)*out=std::int32_t(world->esmVersion);
 +        else if(index==3)*out=ObjectPtr(&world->playerObject);
++        else if(index==4)*out=world->inviteAny;
 +        else return false;
 +        return true;
 +    }
@@ -32805,8 +32890,8 @@ index 0000000..14c2810
 +            if(world->method=="MoveToTarget")Check(values.size()==4&&values[1].is<Object>()&&values[1].value.object==&world->playerObject&&
 +                values[2].is<bool>()&&values[2].value.boolean&&values[3].is<bool>()&&!values[3].value.boolean,
 +                "Recall receives exact non-null Actor, verified player ObjectReference, true, false");
-+            else if(world->method=="InviteDialog")Check(values.size()==3&&values[1].is<bool>()&&values[1].value.boolean&&values[2].is<bool>()&&!values[2].value.boolean,
-+                                                  "InviteDialog receives Actor, true, false");
++            else if(world->method=="InviteDialog")Check(values.size()==3&&values[1].is<bool>()&&values[1].value.boolean&&values[2].is<bool>()&&values[2].value.boolean,
++                                                  "InviteDialog receives Actor, true, true (normal LIGA feedback)");
 +            else Check(world->method=="FollowerCommand"&&values.size()==2&&values[1].is<std::int32_t>(),"FollowerCommand receives Actor and typed int");
 +        }
 +        ++world->submitted;
@@ -32838,18 +32923,19 @@ index 0000000..14c2810
 +    }
 +    void World::Setup(){
 +        world=this;
-+        for(auto spec:std::array<std::pair<Form*,std::pair<std::uint32_t,std::uint8_t>>,5>{{
-+            {&quest,{0xFE010809,0x5B}},{&faction,{0xFE01089C,0x0D}},{&player,{0x14,0x4B}},{&actor,{0x55,0x4B}},{&stateValue,{0x344,0x6D}}}}){
++        for(auto spec:std::array<std::pair<Form*,std::pair<std::uint32_t,std::uint8_t>>,9>{{
++            {&quest,{0xFE010809,0x5B}},{&faction,{0xFE01089C,0x0D}},{&player,{0x14,0x4B}},{&actor,{0x55,0x4B}},{&stateValue,{0x344,0x6D}},{&companionFaction,{0xD875,0x0D}},{&crewFaction,{0x14314,0x0D}},
++            {&companionAngerValue,{0x2DA12,0x6D}},{&eliteAngerValue,{0x6D17D,0x6D}}}}){
 +            Put(spec.first->Ptr(),0x28,spec.second.first);Put(spec.first->Ptr(),0x2E,spec.second.second);
 +            RegionAt(spec.first->Ptr(),spec.first->bytes.size());
 +        }
 +        gamePointer=game.data();Put(game.data(),0xE0,static_cast<void*>(vm.data()));
 +        Put(vm.data(),0,std::uintptr_t{0x4DA3940});Put(vm.data(),0x70,&policy);
 +        RegionAt(&gamePointer,sizeof(gamePointer));RegionAt(game.data(),game.size());RegionAt(vm.data(),vm.size());RegionAt(&policy,sizeof(policy));
-+        const std::array<std::string,4> names{"InheritedField","iScriptVersion","::iEsmVersion_var","PlayerRef"};
++        const std::array<std::string,5> names{"InheritedField","iScriptVersion","::iEsmVersion_var","PlayerRef","::bSwInviteAny_var"};
 +        for(std::size_t i=0;i<names.size();++i)descriptors[i][0]=reinterpret_cast<std::uintptr_t>(Text(names[i]));
 +        Put(parent.data(),0x5E,std::uint8_t{3});Put(parent.data(),0x3A,std::uint16_t{1});Put(parent.data(),0x48,static_cast<void*>(descriptors.data()));
-+        Put(type.data(),0x18,static_cast<void*>(parent.data()));Put(type.data(),0x5E,std::uint8_t{3});Put(type.data(),0x3A,std::uint16_t{3});Put(type.data(),0x48,static_cast<void*>(&descriptors[1]));
++        Put(type.data(),0x18,static_cast<void*>(parent.data()));Put(type.data(),0x5E,std::uint8_t{3});Put(type.data(),0x3A,std::uint16_t{4});Put(type.data(),0x48,static_cast<void*>(&descriptors[1]));
 +        Put(questObject.storage.data(),0x10,std::uint32_t{7});Put(questObject.storage.data(),0x20,static_cast<void*>(type.data()));
 +        Put(actorObject.storage.data(),0x10,std::uint32_t{7});actorObject.handle=201;playerObject.handle=200;
 +        for(auto* object:{&questObject,&playerObject,&actorObject})RegionAt(object->storage.data(),object->storage.size());
@@ -32864,6 +32950,11 @@ index 0000000..14c2810
 +
 +int main(){using namespace Fixture;using namespace CaptainLiga;std::string reason;
 +    {World w;w.Setup();Check(Ready(w.player.Ptr(),42,Fixture::Current,reason),"supported running LIGA is ready");w.Balanced();}
++    {World w;w.Setup();w.availableCompanion=false;w.availableCrew=true;w.inviteAny=true;w.companionAnger=2;w.eliteAnger=1;
++        auto status=RecruitmentStatus(w.actor.Ptr(),w.player.Ptr(),42,Fixture::Current);
++        Check(status.find("available companion faction=no")!=std::string::npos && status.find("available crew faction=yes")!=std::string::npos &&
++              status.find("companion anger=2.000000")!=std::string::npos && status.find("elite anger=1.000000")!=std::string::npos && status.find("Invite Anyone=on")!=std::string::npos,
++              "diagnostic observes exact LIGA gates without dispatch or mutations");Check(w.submitted==0,"read-only diagnostics never issue orders");w.Balanced();}
 +    for(int issue=0;issue<14;++issue){World w;w.Setup();
 +        switch(issue){
 +            case 0:w.supported=false;break;case 1:w.installed=false;break;case 2:w.questBound=false;break;
