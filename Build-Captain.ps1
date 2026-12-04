@@ -1,8 +1,8 @@
 # Build a fresh Captain Controls overlay from the pinned StarPhone source snapshot.
 $ErrorActionPreference = 'Stop'
 $root = $PSScriptRoot
-$captainVersion = '0.5.27'
-$buildScriptRevision = '0.5.27-crew-displays-docking'
+$captainVersion = '0.5.27.1'
+$buildScriptRevision = '0.5.27.1-monitor-upload-performance'
 $commit = 'e9bd27f24543848160e1a718e527a834a78068b3'
 $patchPath = Join-Path $root 'CaptainApp.patch'
 $menuPath = Join-Path $root 'captainnav.json'
