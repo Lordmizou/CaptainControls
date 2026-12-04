@@ -2,7 +2,7 @@
 $ErrorActionPreference = 'Stop'
 $root = $PSScriptRoot
 $captainVersion = '0.5.28.2'
-$buildScriptRevision = '0.5.28.2-liga-remote-individual'
+$buildScriptRevision = '0.5.28.2-liga-remote-individual-logistics-bridge1.1'
 $commit = 'e9bd27f24543848160e1a718e527a834a78068b3'
 $patchPath = Join-Path $root 'CaptainApp.patch'
 $menuPath = Join-Path $root 'captainnav.json'
@@ -24,7 +24,7 @@ if (-not $patchText.Contains($expectedDiagnostic)) {
     throw "CaptainApp.patch is not the Captain Controls $captainVersion patch. Update the repository root file."
 }
 
-foreach ($tool in @('git', 'xmake')) {
+foreach ($tool in @('git', 'xmake', 'python')) {
     if (-not (Get-Command $tool -ErrorAction SilentlyContinue)) {
         throw "Missing $tool. Install Git for Windows and xmake, plus Visual Studio C++ Build Tools and a Windows SDK."
     }
@@ -47,6 +47,15 @@ New-Item -ItemType Directory -Path $work | Out-Null
 $applyPatchPath = Join-Path $work 'CaptainApp.apply.patch'
 [System.IO.File]::WriteAllText($applyPatchPath, $patchText.Replace("`r`n", "`n"), [System.Text.UTF8Encoding]::new($false))
 $appliedPatchHash = (Get-FileHash -LiteralPath $applyPatchPath -Algorithm SHA256).Hash.ToLowerInvariant()
+if ($appliedPatchHash -ne '5ebcb97ba2b182a138ba8b847a7b4268cf4059d7c7d8a05a0cddf15366f3b0a7') {
+    throw 'This bridge build is pinned to the original 0.5.28.2 patch. Keep your current files and rebase the bridge for newer updates.'
+}
+$menuNormalized = [System.IO.File]::ReadAllText($menuPath).Replace("`r`n", "`n")
+$menuHasher = [System.Security.Cryptography.SHA256]::Create()
+try { $normalizedMenuHash = [BitConverter]::ToString($menuHasher.ComputeHash([System.Text.Encoding]::UTF8.GetBytes($menuNormalized))).Replace('-', '').ToLowerInvariant() } finally { $menuHasher.Dispose() }
+if ($normalizedMenuHash -ne '91a986be97474a4e1f60a1e93b4363f92b5d844a6db448d9ec4c3ac67352c063') {
+    throw 'Captain menu differs from the verified 0.5.28.2 source. No build attempted.'
+}
 Write-Host "Applying UTF-8/LF patch SHA-256: $appliedPatchHash"
 $src = Join-Path $work 'starfield-phone'
 Run 'git' @('clone', 'https://github.com/Stevenzsc/starfield-phone.git', $src)
@@ -56,6 +65,8 @@ try {
     Run 'git' @('submodule', 'update', '--init', '--recursive')
     Run 'git' @('apply', '--check', $applyPatchPath)
     Run 'git' @('apply', $applyPatchPath)
+    # Optional UI/host bridge only; freight DLL is built in a separate repository.
+    Run 'python' @((Join-Path $root 'LogisticsBridge/apply_bridge.py'), $src)
     # A development checkpoint may contain the finished model before the exact
     # vanilla wall snap record has been collected. Never package that state.
     $monitorManifestPath = Join-Path $src 'defaults/addons/Monitors/CAPTAIN_ADDON.json'
@@ -98,7 +109,11 @@ try {
     New-Item -ItemType Directory -Force $web | Out-Null
     Copy-Item -LiteralPath $dll[0].FullName -Destination (Join-Path $plugins 'PhoneTest.dll')
     Copy-Item -LiteralPath $menuPath -Destination (Join-Path $web 'captainnav.json')
+    if (-not $dllText.Contains('captain logistics: optional DLL connected (ABI 1.1)')) {
+        throw 'Missing Logistics bridge ABI 1.1 diagnostic; refusing to package.'
+    }
     $manifest = [ordered]@{
+        logistics_bridge_abi = '1.1'
         captain_version = $captainVersion
         build_script_revision = $buildScriptRevision
         repository_commit = $sourceCommit
