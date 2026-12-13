@@ -2,7 +2,7 @@
 $ErrorActionPreference = 'Stop'
 $root = $PSScriptRoot
 $captainVersion = '0.5.28.2'
-$buildScriptRevision = '0.5.28.2-liga-remote-individual-logistics-bridge1.1-loaderfix-nav0.5.28.3-reliability0.5.28.4-handheld-resume1-core0.5.28.24-partial-invoice-starvival-bounded-catalogue-guarded-count-loadguard-active-order-only-followers0.2.1-packaging1'
+$buildScriptRevision = '0.5.28.2-liga-remote-individual-logistics-bridge1.1-loaderfix-nav0.5.28.3-reliability0.5.28.4-handheld-resume1-core0.5.28.24-partial-invoice-starvival-bounded-catalogue-guarded-count-loadguard-active-order-only-followers0.2.1-packaging1-cruise-sensor0.1-core0.5.28.25'
 $commit = 'e9bd27f24543848160e1a718e527a834a78068b3'
 $patchPath = Join-Path $root 'CaptainApp.patch'
 $menuPath = Join-Path $root 'captainnav.json'
@@ -1961,6 +1961,115 @@ $followersIntegrationDir = Join-Path $work 'CNPFollowersIntegration'
 [System.IO.File]::WriteAllBytes($followersIntegrationZip,[System.Convert]::FromBase64String($followersIntegrationPayload))
 if ((Get-FileHash -LiteralPath $followersIntegrationZip -Algorithm SHA256).Hash.ToLowerInvariant() -ne '24076e9e66da27d3901caf96a03ca47574feb9023c3a7e31104fd1b60d09fad7') { throw 'Embedded Followers integration source archive failed integrity verification.' }
 Expand-Archive -LiteralPath $followersIntegrationZip -DestinationPath $followersIntegrationDir -Force
+# Read-only live HUD sensor diagnostic. All source is embedded in this helper.
+$cruiseSensorPayload = @'
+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
+'@
+$cruiseSensorZip = Join-Path $work 'CNPCruiseSensor.zip'
+$cruiseSensorDir = Join-Path $work 'CNPCruiseSensor'
+[System.IO.File]::WriteAllBytes($cruiseSensorZip,[System.Convert]::FromBase64String($cruiseSensorPayload))
+if ((Get-FileHash -LiteralPath $cruiseSensorZip -Algorithm SHA256).Hash.ToLowerInvariant() -ne 'a09be38605cab675a6a496e876207990c5ca931da53b1b2caa3d773e17ea2734') { throw 'Embedded Cruise Sensor source failed integrity verification.' }
+Expand-Archive -LiteralPath $cruiseSensorZip -DestinationPath $cruiseSensorDir -Force
 $src = Join-Path $work 'starfield-phone'
 Run 'git' @('clone', 'https://github.com/Stevenzsc/starfield-phone.git', $src)
 Push-Location $src
@@ -1980,6 +2089,7 @@ try {
     Run 'python' @((Join-Path $clearanceDir 'apply_inventory.py'), $src)
     Run 'python' @((Join-Path $suppliesDir 'apply_supplies.py'), $src)
     Run 'python' @((Join-Path $followersIntegrationDir 'apply_followers_integration.py'), $src)
+    Run 'python' @((Join-Path $cruiseSensorDir 'apply_cruise_sensor.py'), $src)
     Run 'python' @((Join-Path $clearanceDir 'monitor_assets_channels.py'), $src)
     # A development checkpoint may contain the finished model before the exact
     # vanilla wall snap record has been collected. Never package that state.
@@ -2038,13 +2148,15 @@ try {
     if (-not $dllText.Contains('captain reliability fix 0.5.28.4 ready')) { throw 'Reliability fix missing in compiled DLL.' }
     if (-not $dllText.Contains('captain core 0.5.28.11: exact dormant monitor cache; personal inventory; existing freight and navigation preserved')) { throw 'Core followup missing in compiled DLL.' }
     if (-not $dllText.Contains('captain supplies 0.5.28.24: bounded catalogue; guarded cargo count; no global form scan; partial invoice')) { throw 'Supplies planner missing in compiled DLL.' }
+    if (-not $dllText.Contains('CNP cruise sensor 0.1 ready: read-only HUD feeds')) { throw 'Cruise sensor probe missing in compiled DLL.' }
     if (-not $dllText.Contains('captain ground scene: revision 8 phase=')) { throw 'Ground-scene revision 8 missing in compiled DLL.' }
     if (-not $dllText.Contains('captain cruise policy: general Free Lanes interdiction chance requested=')) { throw 'General Cruise policy missing in compiled DLL.' }
     if (-not $dllText.Contains('captain ground scene: worker tablet idle requested')) { throw 'Ground worker polish missing in compiled DLL.' }
     if (-not $dllText.Contains('six independent model texture channels')) { throw 'Monitor channel code missing in compiled DLL.' }
     if (-not $dllText.Contains('%s queue rebound:')) { throw 'Display queue recovery code missing in compiled DLL.' }
     $manifest = [ordered]@{
-        core_revision = '0.5.28.24'
+        core_revision = '0.5.28.25'
+        cruise_sensor_revision = '0.1-read-only-hud-feeds'
         followers_bridge_revision = '0.2.1-shared-selection'
         supplies_revision = 'manual-bill-pay-background-eta-starvival-bounded-catalogue-guarded-count-loadguard-active-order-only-partial-invoice-0.5.28.24'
         physical_crew_shopping = 'simulated timed cargo procurement; background timer runs with tablet closed; manual invoice and one-time payment; physical merchant path remains experimental and is not used by resupply'
